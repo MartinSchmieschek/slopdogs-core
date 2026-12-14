@@ -115,6 +115,7 @@ export class KennelRun {
     /**
      * Lauf-Optionen fuer Base-Dogs (0.3.4): der Anbieter der Verbindungen des ausfuehrenden Nutzers und der
      * Rueckruf, wenn der Lauf persoenlich wird. Ohne Aufruf bekommt jeder Base-Dog `verbindung() === null`.
+     * 0.3.6: dazu der Anbieter der API-Schluessel (`schluessel`); ohne ihn `schluessel() === null`.
      * Wer ausfuehrt, kommt aus dem Capability-Kontext (`userId`); der Super-User ohne Nutzer ist anonym.
      */
     public setBaseDogLaufOptionen(optionen: BaseDogLaufOptionen | undefined): void {

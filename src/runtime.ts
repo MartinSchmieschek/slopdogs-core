@@ -36,7 +36,8 @@ export {
     type KennelIdNameListEntry,
 } from './kennelImportTarget';
 
-// Anmeldung (0.3.4): der Anbieter der Verbindungen je Lauf (vom Server), die Lauf-Optionen und der Nutzer-Cache
+// Anmeldung (0.3.4): der Anbieter der Verbindungen je Lauf (vom Server), die Lauf-Optionen und der Nutzer-Cache;
+// 0.3.6: der Anbieter der API-Schluessel je Lauf
 export {
     BaseDogLauf,
     istPersoenlicherBaseDog,
@@ -44,6 +45,8 @@ export {
     type BaseDogLaufOptionen,
     type IVerbindungsAnbieter,
     type VerbindungsAnfrageAnAnbieter,
+    type ISchluesselAnbieter,
+    type SchluesselAnfrageAnAnbieter,
 } from './baseDogLauf';
 
 // The watcher at the kennel gate (P4b) -- the marker the memory guard writes into a dog's error

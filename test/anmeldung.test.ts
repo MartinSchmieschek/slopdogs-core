@@ -8,15 +8,24 @@ import assert from 'node:assert/strict';
 import {
     Dog,
     anmeldungenOf,
+    schluesselPlatzhalter,
+    verlangteDomains,
     verlangteRechte,
     type Anmeldung,
+    type ISchluessel,
     type IBaseDogLaufKontext,
     type ICacheHandler,
     type IHuntingDog,
     type ITileFeatureCache,
     type IVerbindung,
 } from '@martinschmieschek/slopdogs-core';
-import { KennelRun, type IVerbindungsAnbieter, type VerbindungsAnfrageAnAnbieter } from '@martinschmieschek/slopdogs-core/runtime';
+import {
+    KennelRun,
+    type ISchluesselAnbieter,
+    type IVerbindungsAnbieter,
+    type SchluesselAnfrageAnAnbieter,
+    type VerbindungsAnfrageAnAnbieter,
+} from '@martinschmieschek/slopdogs-core/runtime';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type DogClass = new (...args: any[]) => IHuntingDog<unknown>;
@@ -359,4 +368,144 @@ test('anmeldungenOf: Unbekanntes faellt nicht still weg — eine Warnung je Klas
     assert.match(warnung, /facebook/);
     // Gelesen wird oft (je Lauf), gewarnt nur beim ersten Mal.
     assert.deepEqual(mitWarnungen(() => anmeldungenOf(new Unbekannt())).warnungen, []);
+});
+
+// --- 0.3.6: API-Schluessel im Lauf-Kontext ---
+
+/** Ein Schluessel-Anbieter, der jede Anfrage notiert und fuer `hat` einen Schluessel liefert. */
+class FakeSchluesselAnbieter implements ISchluesselAnbieter {
+    readonly anfragen: SchluesselAnfrageAnAnbieter[] = [];
+    constructor(private readonly hat: boolean) {}
+    async schluessel(anfrage: SchluesselAnfrageAnAnbieter): Promise<ISchluessel | null> {
+        this.anfragen.push(anfrage);
+        if (!this.hat) return null;
+        return {
+            art: 'apiKey',
+            alias: anfrage.alias,
+            herkunft: 'eigener',
+            fingerabdruck: 'ab12cd34',
+            fetch: async () => new Response('{"ok":true}'),
+        };
+    }
+}
+
+interface SchluesselGesehen {
+    kontext?: IBaseDogLaufKontext;
+    schluessel?: ISchluessel | null;
+    zweiter?: ISchluessel | null;
+    fremd?: ISchluessel | null;
+    cache?: ICacheHandler;
+    tile?: ITileFeatureCache;
+}
+
+/** Ein Webcam-artiger Dog: verlangt den Alias `windy`, fragt zweimal und einmal nach einem fremden Alias, cacht. */
+function windyDog(gesehen: SchluesselGesehen): DogClass {
+    return class WindyTestDog extends Dog<string> {
+        static readonly anmeldung: readonly Anmeldung[] = [
+            { art: 'apiKey', alias: 'windy', domains: ['api.windy.com'], wozu: 'Webcams' },
+            { art: 'apiKey', alias: 'windy', domains: ['*.windy.com'], wozu: 'Bilder' },
+        ];
+        private kontext?: IBaseDogLaufKontext;
+        get name() {
+            return 'WindyTestDog';
+        }
+        get required() {
+            return [] as DogClass[];
+        }
+        get optional() {
+            return [] as DogClass[];
+        }
+        setLaufKontext(kontext: IBaseDogLaufKontext) {
+            this.kontext = kontext;
+            gesehen.kontext = kontext;
+        }
+        setCacheHandler(handler: ICacheHandler) {
+            gesehen.cache = handler;
+        }
+        setTileFeatureCache(tile: ITileFeatureCache) {
+            gesehen.tile = tile;
+        }
+        protected yieldCollectorFactory = async () => {
+            gesehen.schluessel = (await this.kontext!.schluessel?.('windy')) ?? null;
+            gesehen.zweiter = (await this.kontext!.schluessel?.('windy')) ?? null;
+            gesehen.fremd = (await this.kontext!.schluessel?.('ebird')) ?? null;
+            return gesehen.cache!.getOrFetch('webcams:52.1:8.7', 1000, async () => (gesehen.schluessel ? 'mit' : 'ohne'));
+        };
+    };
+}
+
+test('Schluessel: Klasse verlangt den Alias — Anbieter mit Alias, Domains und Dog, einmal je Lauf, Lauf bleibt geteilt', async () => {
+    const gesehen: SchluesselGesehen = {};
+    const cache = new MerkCache();
+    const schluessel = new FakeSchluesselAnbieter(true);
+    const verbindungen = new FakeAnbieter(true);
+    const persoenlich: string[] = [];
+    const run = kennelRun('WindyTestDog', windyDog(gesehen), cache, 'nutzer-a');
+    run.setBaseDogLaufOptionen({ verbindungen, schluessel, beiPersoenlich: (g) => persoenlich.push(g) });
+    const season = await run.run();
+    assert.equal(season.exhausted.find((d) => d.name === 'WindyTestDog')?.collected, 'mit');
+    assert.deepEqual(schluessel.anfragen, [{ alias: 'windy', domains: ['*.windy.com', 'api.windy.com'], dog: 'WindyTestDog' }]);
+    assert.equal(gesehen.schluessel, gesehen.zweiter, 'je Alias eine Anfrage, dasselbe Objekt');
+    assert.equal(gesehen.fremd, null, 'ein nicht verlangter Alias gibt null, ohne den Anbieter zu fragen');
+    // Ein Schluessel macht nichts persoenlich: Cache ohne Namensraum, Tile-Cache wie bisher, keine Verbindung gefragt.
+    assert.deepEqual(persoenlich, []);
+    assert.deepEqual(run.persoenlicheNutzungen, []);
+    assert.equal(gesehen.kontext?.persoenlich, false);
+    assert.deepEqual(cache.keys, ['webcams:52.1:8.7']);
+    assert.equal(gesehen.tile, cache.tile);
+    assert.deepEqual(verbindungen.anfragen, []);
+    // Das Objekt traegt keinen Wert: nur art, alias, herkunft, fingerabdruck und fetch.
+    assert.deepEqual(Object.keys(gesehen.schluessel!).sort(), ['alias', 'art', 'fetch', 'fingerabdruck', 'herkunft']);
+});
+
+test('Schluessel: anonymer Lauf fragt den Anbieter (Besucher-Schluessel des Besitzers entscheidet der Server)', async () => {
+    const gesehen: SchluesselGesehen = {};
+    const schluessel = new FakeSchluesselAnbieter(false);
+    const run = kennelRun('WindyTestDog', windyDog(gesehen), new MerkCache(), null);
+    run.setBaseDogLaufOptionen({ schluessel });
+    const season = await run.run();
+    assert.equal(gesehen.kontext?.anonym, true);
+    assert.equal(gesehen.schluessel, null);
+    assert.equal(schluessel.anfragen.length, 1);
+    assert.equal(season.exhausted.find((d) => d.name === 'WindyTestDog')?.collected, 'ohne');
+});
+
+test('Schluessel: ohne Anbieter null; ein Dog ohne apiKey-Anmeldung fragt nie', async () => {
+    const ohne: SchluesselGesehen = {};
+    const runOhne = kennelRun('WindyTestDog', windyDog(ohne), new MerkCache(), 'nutzer-a');
+    await runOhne.run();
+    assert.equal(ohne.schluessel, null);
+
+    const schluessel = new FakeSchluesselAnbieter(true);
+    const drive: Gesehen = {};
+    const runDrive = kennelRun('DriveTestDog', driveDog(drive), new MerkCache(), 'nutzer-a');
+    runDrive.setBaseDogLaufOptionen({ schluessel });
+    await runDrive.run();
+    assert.equal(await drive.kontext!.schluessel!('windy'), null);
+    assert.deepEqual(schluessel.anfragen, []);
+});
+
+test('Schluessel: verlangteDomains und schluesselPlatzhalter', () => {
+    class Zwei {
+        static readonly anmeldung = [
+            { art: 'apiKey', alias: 'ors', domains: ['api.openrouteservice.org'], wozu: 'Routen' },
+            { art: 'apiKey', alias: 'nasa', domains: ['API.nasa.gov'], wozu: 'APOD' },
+        ];
+    }
+    assert.deepEqual(verlangteDomains(Zwei, 'ors'), ['api.openrouteservice.org']);
+    assert.deepEqual(verlangteDomains(new Zwei(), 'nasa'), ['api.nasa.gov']);
+    assert.deepEqual(verlangteDomains(Zwei, 'windy'), []);
+    assert.equal(schluesselPlatzhalter('ebird'), '{{key:ebird}}');
+});
+
+test('Schluessel: der Kontext gibt den Lauf nicht heraus — kein Weg an der anmeldung vorbei', async () => {
+    const schluessel = new FakeSchluesselAnbieter(true);
+    const drive: Gesehen = {};
+    const run = kennelRun('DriveTestDog', driveDog(drive), new MerkCache(), 'nutzer-a');
+    run.setBaseDogLaufOptionen({ schluessel });
+    await run.run();
+    const kontext = drive.kontext as unknown as Record<string, unknown>;
+    assert.deepEqual(Object.keys(kontext), []);
+    for (const feld of ['lauf', 'dog', 'optionen', 'anfragen', 'schluesselAnfragen']) assert.equal(kontext[feld], undefined);
+    assert.deepEqual(schluessel.anfragen, []);
 });

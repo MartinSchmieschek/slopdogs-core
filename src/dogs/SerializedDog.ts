@@ -142,8 +142,9 @@ export function setVmConsoleSink(sink: VmConsoleSink | null): void {
 /**
  * Private oder lokale Netzadresse? Die Blocklist des Worker-`fetch` (8.9) und der Host-Capability
  * `keys.fetch` (P4c): 127/8, 10/8, 172.16/12, 192.168/16, 169.254/16, ::1, fc00::/7 — dazu 0/8, ::,
- * fe80::/10 und IPv4 in IPv6 (::ffff:a.b.c.d), die auf dieselben Ziele fuehren. Kein Hostname, nur
- * Adressen. Die Funktion reist als Quelltext in den Worker: keine Abhaengigkeiten, kein Template-String.
+ * fe80::/10 und IPv4 in IPv6 (::ffff:a.b.c.d), die auf dieselben Ziele fuehren. Seit 0.3.6 auch 100.64/10 (CGNAT,
+ * z. B. Metadaten-Dienste), 198.18/15 (Benchmark), 224/4 (Multicast), 240/4 samt 255.255.255.255, ff00::/8 und
+ * die eingebettete IPv4 von NAT64 (64:ff9b::/96) und 6to4 (2002::/16). Kein Hostname, nur Adressen. Die Funktion reist als Quelltext in den Worker: keine Abhaengigkeiten, kein Template-String.
  */
 export function isPrivateNetworkAddress(address: string): boolean {
     let a = String(address || '')
@@ -163,7 +164,10 @@ export function isPrivateNetworkAddress(address: string): boolean {
             o1 === 0 ||
             (o1 === 172 && o2 >= 16 && o2 <= 31) ||
             (o1 === 192 && o2 === 168) ||
-            (o1 === 169 && o2 === 254)
+            (o1 === 169 && o2 === 254) ||
+            (o1 === 100 && o2 >= 64 && o2 <= 127) ||
+            (o1 === 198 && (o2 === 18 || o2 === 19)) ||
+            o1 >= 224
         );
     };
     const direct = privateV4(a);
@@ -186,10 +190,18 @@ export function isPrivateNetworkAddress(address: string): boolean {
     const zeroUpTo = (n: number): boolean => groups.slice(0, n).every((g) => g === 0);
     if (zeroUpTo(8)) return true;
     if (zeroUpTo(7) && groups[7] === 1) return true;
+    const v4Aus = (hi: number, lo: number): string => [hi >> 8, hi & 255, lo >> 8, lo & 255].join('.');
     if (zeroUpTo(5) && (groups[5] === 0xffff || groups[5] === 0)) {
-        const v4 = tail !== null ? tail : [groups[6] >> 8, groups[6] & 255, groups[7] >> 8, groups[7] & 255].join('.');
+        const v4 = tail !== null ? tail : v4Aus(groups[6], groups[7]);
         return privateV4(v4) === true;
     }
+    // NAT64 (64:ff9b::/96): die IPv4 steht in den letzten 32 Bit — sie entscheidet.
+    if (groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every((g) => g === 0)) {
+        return privateV4(tail !== null ? tail : v4Aus(groups[6], groups[7])) === true;
+    }
+    // 6to4 (2002::/16): die IPv4 steht in den Bits 16..47.
+    if (groups[0] === 0x2002) return privateV4(v4Aus(groups[1], groups[2])) === true;
+    if ((groups[0] & 0xff00) === 0xff00) return true;
     if ((groups[0] & 0xfe00) === 0xfc00) return true;
     if ((groups[0] & 0xffc0) === 0xfe80) return true;
     return false;
