@@ -30,6 +30,8 @@ export interface GoogleAnmeldung {
     /**
      * OAuth-Scopes von Google, kurz (`drive.file` = `https://www.googleapis.com/auth/drive.file`).
      * Kleinbuchstaben, Ziffern, `.`, `_`, `-`; der Server verlangt beim Verbinden die Vereinigung aller.
+     * Die volle Form unter `https://www.googleapis.com/auth/` wird zur Kurzform (0.3.5); `openid`, `email`
+     * und `profile` bleiben, wie sie sind.
      */
     readonly rechte: readonly string[];
     /** Ein Satz fuer den Nutzer: wofuer der Dog die Verbindung braucht. */
@@ -105,6 +107,8 @@ export function isLaufKontextEmpfaenger(dog: unknown): dog is ILaufKontextEmpfae
 }
 
 const RECHT_RX = /^[a-z][a-z0-9._-]{0,127}$/;
+/** Die volle Form eines Google-Scopes; was danach steht, ist die Kurzform. */
+const GOOGLE_SCOPE_PREFIX = 'https://www.googleapis.com/auth/';
 const ALIAS_RX = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 /** Ein Hostname (optional `*.`), mindestens zwei Labels, nie eine IP: das letzte Label ist nicht rein numerisch. */
 const DOMAIN_RX = /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -113,7 +117,8 @@ const WOZU_MAX = 500;
 /**
  * Die Anforderungen einer Dog-Klasse (oder einer Instanz: dann die ihrer Klasse), geprueft und eingefroren.
  * Was nicht der Form entspricht, faellt weg — ein Tippfehler in einem Paket darf weder den Server stoppen
- * noch eine Verbindung mit erfundenen Rechten erzeugen. Ohne Feld: leere Liste.
+ * noch eine Verbindung mit erfundenen Rechten erzeugen. Verworfenes meldet `console.warn`, einmal je Klasse,
+ * damit der Autor merkt, dass sein Dog ohne diese Anforderung laeuft. Ohne Feld: leere Liste.
  */
 export function anmeldungenOf(dogClassOrInstance: unknown): readonly Anmeldung[] {
     const holder =
@@ -123,10 +128,13 @@ export function anmeldungenOf(dogClassOrInstance: unknown): readonly Anmeldung[]
     const raw = (holder as { anmeldung?: unknown } | undefined)?.anmeldung;
     if (!Array.isArray(raw)) return [];
     const out: Anmeldung[] = [];
+    const verworfen: string[] = [];
     for (const entry of raw) {
-        const valid = validAnmeldung(entry);
-        if (valid) out.push(valid);
+        const geprueft = pruefeAnmeldung(entry);
+        if ('anmeldung' in geprueft) out.push(geprueft.anmeldung);
+        else verworfen.push(geprueft.grund);
     }
+    if (verworfen.length > 0) warnVerworfen(holder as object, verworfen);
     return Object.freeze(out);
 }
 
@@ -144,34 +152,62 @@ export function verlangteRechte(dogClassOrInstance: unknown, art: VerbindungsArt
     return Object.freeze([...rechte].sort());
 }
 
-function validAnmeldung(entry: unknown): Anmeldung | null {
-    if (!entry || typeof entry !== 'object') return null;
+/** Klassen, deren verworfene Anforderungen schon gemeldet sind — die Liste wird oft gelesen, gewarnt wird einmal. */
+const gewarnt = new WeakSet<object>();
+
+function warnVerworfen(holder: object, verworfen: readonly string[]): void {
+    if (gewarnt.has(holder)) return;
+    gewarnt.add(holder);
+    const name = (holder as { name?: unknown }).name || 'unbenannte Klasse';
+    console.warn(`[anmeldung] ${String(name)}: ${verworfen.length} Anforderung(en) verworfen — ${verworfen.join('; ')}`);
+}
+
+type Pruefung = { anmeldung: Anmeldung } | { grund: string };
+
+function pruefeAnmeldung(entry: unknown): Pruefung {
+    if (!entry || typeof entry !== 'object') return { grund: 'kein Objekt' };
     const e = entry as Record<string, unknown>;
     const wozu = typeof e.wozu === 'string' ? e.wozu.trim().slice(0, WOZU_MAX) : '';
     if (e.art === 'google') {
-        const rechte = stringList(e.rechte, RECHT_RX);
-        if (!rechte || rechte.length === 0) return null;
-        return Object.freeze({ art: 'google', rechte: Object.freeze(rechte), wozu });
+        const rechte = stringList(e.rechte, RECHT_RX, kurzesRecht);
+        if ('ungueltig' in rechte) {
+            return { grund: `google: Recht ${rechte.ungueltig} unbekannt (Kurzform wie drive.file oder ${GOOGLE_SCOPE_PREFIX}…)` };
+        }
+        if (rechte.werte.length === 0) return { grund: 'google ohne Rechte' };
+        return { anmeldung: Object.freeze({ art: 'google', rechte: Object.freeze(rechte.werte), wozu }) };
     }
     if (e.art === 'apiKey') {
         const alias = typeof e.alias === 'string' ? e.alias : '';
-        if (!ALIAS_RX.test(alias)) return null;
-        const domains = stringList(e.domains, DOMAIN_RX);
-        if (!domains || domains.length === 0) return null;
-        return Object.freeze({ art: 'apiKey', alias, domains: Object.freeze(domains), wozu });
+        if (!ALIAS_RX.test(alias)) return { grund: `apiKey: Alias ${JSON.stringify(e.alias)} ungueltig` };
+        const domains = stringList(e.domains, DOMAIN_RX, (s) => s.trim().toLowerCase());
+        if ('ungueltig' in domains) return { grund: `apiKey ${alias}: Domain ${domains.ungueltig} ungueltig` };
+        if (domains.werte.length === 0) return { grund: `apiKey ${alias} ohne Domains` };
+        return { anmeldung: Object.freeze({ art: 'apiKey', alias, domains: Object.freeze(domains.werte), wozu }) };
     }
-    return null;
+    return { grund: `Art ${JSON.stringify(e.art)} unbekannt` };
 }
 
-/** Eine Liste von Strings, die alle passen muessen — sonst null (lieber gar keine Anforderung als eine halbe). */
-function stringList(raw: unknown, rx: RegExp): string[] | null {
-    if (!Array.isArray(raw)) return null;
-    const out: string[] = [];
+/**
+ * Ein Google-Recht in Kurzform: die volle Scope-URL unter `https://www.googleapis.com/auth/` verliert das Praefix
+ * (`…/auth/drive.file` -> `drive.file`). `openid`, `email` und `profile` haben keine solche Form und bleiben.
+ */
+function kurzesRecht(raw: string): string {
+    const value = raw.trim().toLowerCase();
+    return value.startsWith(GOOGLE_SCOPE_PREFIX) ? value.slice(GOOGLE_SCOPE_PREFIX.length) : value;
+}
+
+/**
+ * Eine Liste von Strings, die nach `normalize` alle passen muessen — sonst der erste, der nicht passt (lieber gar
+ * keine Anforderung als eine halbe).
+ */
+function stringList(raw: unknown, rx: RegExp, normalize: (value: string) => string): { werte: string[] } | { ungueltig: string } {
+    if (!Array.isArray(raw)) return { ungueltig: 'keine Liste' };
+    const werte: string[] = [];
     for (const item of raw) {
-        if (typeof item !== 'string') return null;
-        const value = item.trim().toLowerCase();
-        if (!rx.test(value)) return null;
-        if (!out.includes(value)) out.push(value);
+        if (typeof item !== 'string') return { ungueltig: String(item) };
+        const value = normalize(item);
+        if (!rx.test(value)) return { ungueltig: JSON.stringify(item) };
+        if (!werte.includes(value)) werte.push(value);
     }
-    return out;
+    return { werte };
 }
