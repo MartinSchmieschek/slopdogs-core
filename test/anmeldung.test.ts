@@ -305,3 +305,58 @@ test('anmeldungenOf: prueft die Form, verwirft Falsches, vereinigt Rechte', () =
     assert.deepEqual(anmeldungenOf(class OhneFeld {}), []);
     assert.ok(Object.isFrozen(liste));
 });
+
+/** Faengt console.warn waehrend `work` ab. */
+function mitWarnungen<T>(work: () => T): { ergebnis: T; warnungen: string[] } {
+    const warnungen: string[] = [];
+    const original = console.warn;
+    console.warn = (...args: unknown[]) => void warnungen.push(args.map(String).join(' '));
+    try {
+        return { ergebnis: work(), warnungen };
+    } finally {
+        console.warn = original;
+    }
+}
+
+test('anmeldungenOf: volle Google-Scope-URL wird zur Kurzform, openid/email/profile bleiben, ohne Warnung', () => {
+    class VolleForm {
+        static readonly anmeldung = [
+            {
+                art: 'google',
+                rechte: ['https://www.googleapis.com/auth/drive.file', ' HTTPS://www.googleapis.com/auth/Drive.Readonly '],
+                wozu: 'voll',
+            },
+            { art: 'google', rechte: ['openid', 'email', 'profile', 'drive.file'], wozu: 'gemischt' },
+        ];
+    }
+    const { ergebnis, warnungen } = mitWarnungen(() => anmeldungenOf(VolleForm));
+    assert.deepEqual(JSON.parse(JSON.stringify(ergebnis)), [
+        { art: 'google', rechte: ['drive.file', 'drive.readonly'], wozu: 'voll' },
+        { art: 'google', rechte: ['openid', 'email', 'profile', 'drive.file'], wozu: 'gemischt' },
+    ]);
+    assert.deepEqual(verlangteRechte(VolleForm, 'google'), ['drive.file', 'drive.readonly', 'email', 'openid', 'profile']);
+    assert.deepEqual(warnungen, []);
+});
+
+test('anmeldungenOf: Unbekanntes faellt nicht still weg — eine Warnung je Klasse mit Grund', () => {
+    class Unbekannt {
+        static readonly anmeldung = [
+            { art: 'google', rechte: ['drive.file'], wozu: 'gut' },
+            { art: 'google', rechte: ['drive.file', 'https://mail.google.com/'], wozu: 'fremde URL' },
+            { art: 'google', rechte: ['https://www.googleapis.com/auth/'], wozu: 'leeres Recht' },
+            { art: 'apiKey', alias: 'Bad Alias', domains: ['api.windy.com'], wozu: 'falsch' },
+            { art: 'facebook', wozu: 'unbekannt' },
+        ];
+    }
+    const erster = mitWarnungen(() => anmeldungenOf(Unbekannt));
+    assert.deepEqual(JSON.parse(JSON.stringify(erster.ergebnis)), [{ art: 'google', rechte: ['drive.file'], wozu: 'gut' }]);
+    assert.equal(erster.warnungen.length, 1);
+    const [warnung] = erster.warnungen;
+    assert.match(warnung, /^\[anmeldung\] Unbekannt: 4 Anforderung\(en\) verworfen/);
+    assert.match(warnung, /https:\/\/mail\.google\.com\//);
+    assert.match(warnung, /https:\/\/www\.googleapis\.com\/auth\/"/);
+    assert.match(warnung, /Bad Alias/);
+    assert.match(warnung, /facebook/);
+    // Gelesen wird oft (je Lauf), gewarnt nur beim ersten Mal.
+    assert.deepEqual(mitWarnungen(() => anmeldungenOf(new Unbekannt())).warnungen, []);
+});

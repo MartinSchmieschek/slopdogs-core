@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.5
+
+### Fixed
+- `anmeldung` rights in the full Google form (`https://www.googleapis.com/auth/drive.file`) are normalized to the short form (`drive.file`) instead of being dropped silently. `openid`, `email` and `profile` stay as they are.
+- `anmeldungenOf` no longer drops entries silently: anything it discards (unknown right, bad alias or domain, unknown kind) is reported once per class via `console.warn` with the reason. Discarding rules are unchanged: an entry with one unknown right is still dropped as a whole.
+
 ## 0.3.4
 
 ### Added
