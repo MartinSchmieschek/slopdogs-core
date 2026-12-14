@@ -1,0 +1,186 @@
+/**
+ * ~~~ THE LEASH EACH BASE-HOUND WEARS FOR ONE HUNT ~~~
+ *
+ * Laufzeit-Seite der Anmeldung (0.3.4): der Kontext, den KennelRun je Lauf an Base-Dogs reicht, die
+ * `setLaufKontext` tragen, und der Nutzer-Namensraum im Cache persoenlicher Base-Dogs.
+ *
+ * Der Core kennt keine Tokens. Die Verbindungen liefert der Server als `IVerbindungsAnbieter` ueber die
+ * Lauf-Optionen (`KennelRun.setBaseDogLaufOptionen`); der Core reicht nur die Anfrage des Dogs weiter und
+ * merkt sich, dass der Lauf persoenlich wurde. Dog-Code in der Sandbox (SerializedDog) sieht davon nichts.
+ */
+
+import type { ICacheHandler } from './cache/ICacheHandler';
+import type { ITileFeatureCache } from './cache/tiling/ITileFeatureCache';
+import {
+    anmeldungenOf,
+    verlangteRechte,
+    verlangtVerbindung,
+    type IBaseDogLaufKontext,
+    type IVerbindung,
+    type VerbindungsArt,
+} from './anmeldung';
+
+/** Was der Core beim Server anfragt: diese Art, mindestens diese Rechte, fuer diesen Dog. */
+export interface VerbindungsAnfrageAnAnbieter {
+    readonly art: VerbindungsArt;
+    /** Die Rechte aus `static anmeldung` des Dogs (vereinigt) — der Server gibt null, wenn eins fehlt. */
+    readonly rechte: readonly string[];
+    /** Der Name des Base-Dogs (fuer Log und Fehlermeldung). */
+    readonly dog: string;
+}
+
+/**
+ * Der Anbieter der Verbindungen fuer GENAU einen Lauf und GENAU einen ausfuehrenden Nutzer — vom Server
+ * gebaut. Kein Rueckgriff auf andere Nutzer (auch nicht auf den Kennel-Besitzer): wer keine eigene
+ * Verbindung hat, bekommt null.
+ */
+export interface IVerbindungsAnbieter {
+    verbindung(anfrage: VerbindungsAnfrageAnAnbieter): Promise<IVerbindung | null>;
+    /**
+     * Gibt der Server in diesem Lauf ueberhaupt Verbindungen her (Kennel, fremde Dogs, Nutzer)? Der Core fragt es,
+     * nachdem der Kennel gefuellt ist, und haengt daran den Cache-Namensraum persoenlicher Base-Dogs: nur mit Freigabe
+     * `nutzer:<id>:`, sonst `anonym:`. So liefert ein Cache-Treffer in einem fremden Kennel nie, was der Dog in einem
+     * eigenen Lauf mit der Verbindung abgelegt hat. Fehlt die Methode, gilt: keine Freigabe (keine Verbindung, kein
+     * Nutzer-Namensraum).
+     */
+    freigegeben?(): boolean;
+}
+
+/** Die Lauf-Optionen fuer Base-Dogs, vom Server je Lauf gesetzt. */
+export interface BaseDogLaufOptionen {
+    /** Verbindungen des ausfuehrenden Nutzers. Fehlt er (oder ist null), bekommt jeder Dog null. */
+    verbindungen?: IVerbindungsAnbieter | null;
+    /**
+     * Gerufen, sobald ein Dog eine Nutzer-Verbindung bekommen hat — mit dem Grund (`verbindung:google`).
+     * Der Server legt ein solches Ergebnis dann nicht im geteilten Ergebnis-Cache ab.
+     */
+    beiPersoenlich?: (grund: string) => void;
+}
+
+/** Hat dieser Base-Dog eine Nutzer-Verbindung angemeldet? Dann ist sein Ergebnis und sein Cache persoenlich. */
+export function istPersoenlicherBaseDog(dog: unknown): boolean {
+    return anmeldungenOf(dog).some((a) => a.art === 'google');
+}
+
+/**
+ * Der gemeinsame Zustand eines Laufs: wer ausfuehrt, wer die Verbindungen liefert, ob der Lauf persoenlich
+ * wurde. Je `fillKennel` neu; jeder Dog bekommt daraus seinen eigenen Kontext (`kontextFuer`).
+ */
+export class BaseDogLauf {
+    private readonly gruende = new Set<string>();
+
+    constructor(
+        readonly nutzerId: string | null,
+        private readonly optionen: BaseDogLaufOptionen = {},
+    ) {}
+
+    /** Die Gruende, aus denen der Lauf persoenlich wurde (leer = nicht persoenlich). */
+    get persoenlicheNutzungen(): readonly string[] {
+        return [...this.gruende];
+    }
+
+    get persoenlich(): boolean {
+        return this.gruende.size > 0;
+    }
+
+    /**
+     * Der Cache-Namensraum persoenlicher Base-Dogs in diesem Lauf: `nutzer:<id>:` nur, wenn ein Nutzer ausfuehrt und der
+     * Server Verbindungen freigibt; sonst `anonym:` (ohne Verbindung sieht der Dog nichts Persoenliches). Erst nach dem
+     * Fuellen fragen — dann kennt der Server alle Dogs des Laufs.
+     */
+    cacheNamensraum(): string {
+        const freigegeben = !!this.nutzerId && this.optionen.verbindungen?.freigegeben?.() === true;
+        return freigegeben ? `nutzer:${encodeURIComponent(this.nutzerId!)}:` : 'anonym:';
+    }
+
+    /** Ein persoenlicher Cache-Namensraum wurde benutzt: das Ergebnis haengt am Nutzer. */
+    nutzerCacheBenutzt(): void {
+        this.markierePersoenlich('cache:nutzer');
+    }
+
+    /** Der Kontext fuer einen Dog dieses Laufs. */
+    kontextFuer(dog: { readonly name: string }): IBaseDogLaufKontext {
+        return new BaseDogLaufKontext(this, dog);
+    }
+
+    /** Fuer BaseDogLaufKontext: die Verbindung anfragen und den Lauf bei Erfolg persoenlich machen. */
+    async verbindungFuer(dog: { readonly name: string }, art: VerbindungsArt): Promise<IVerbindung | null> {
+        if (!this.nutzerId) return null;
+        if (!verlangtVerbindung(dog, art)) return null;
+        const anbieter = this.optionen.verbindungen;
+        if (!anbieter || anbieter.freigegeben?.() !== true) return null;
+        const verbindung = await anbieter.verbindung({ art, rechte: verlangteRechte(dog, art), dog: dog.name });
+        if (!verbindung) return null;
+        this.markierePersoenlich(`verbindung:${art}`);
+        return verbindung;
+    }
+
+    private markierePersoenlich(grund: string): void {
+        const neu = !this.gruende.has(grund);
+        this.gruende.add(grund);
+        if (neu) this.optionen.beiPersoenlich?.(grund);
+    }
+}
+
+/** Der Kontext eines Dogs: liest den Lauf, fragt je Art hoechstens einmal an. */
+class BaseDogLaufKontext implements IBaseDogLaufKontext {
+    private readonly anfragen = new Map<VerbindungsArt, Promise<IVerbindung | null>>();
+
+    constructor(
+        private readonly lauf: BaseDogLauf,
+        private readonly dog: { readonly name: string },
+    ) {}
+
+    get nutzerId(): string | null {
+        return this.lauf.nutzerId;
+    }
+
+    get anonym(): boolean {
+        return this.lauf.nutzerId === null;
+    }
+
+    get persoenlich(): boolean {
+        return this.lauf.persoenlich;
+    }
+
+    verbindung(art: VerbindungsArt): Promise<IVerbindung | null> {
+        let pending = this.anfragen.get(art);
+        if (!pending) {
+            pending = this.lauf.verbindungFuer(this.dog, art);
+            this.anfragen.set(art, pending);
+        }
+        return pending;
+    }
+
+    /** Der Kontext gehoert in keine Ausgabe. */
+    toJSON(): string {
+        return '[base-dog-lauf]';
+    }
+}
+
+/**
+ * Der Cache eines persoenlichen Base-Dogs: jeder Schluessel bekommt den Namensraum des Laufs vorne dran
+ * (`BaseDogLauf.cacheNamensraum`: `nutzer:<id>:` nur mit Freigabe, sonst `anonym:`). So kann ein Eintrag, den ein
+ * Dog mit der Verbindung von A gefuellt hat, nie bei B ankommen — und auch nicht bei A in einem fremden Kennel ohne
+ * Freigabe. Jeder Zugriff auf einen Nutzer-Namensraum ruft `beiZugriff` (der Lauf wird persoenlich). Der
+ * Tile-Feature-Cache ist ein geteilter Pool ohne Schluessel — den bekommt ein persoenlicher Dog nicht.
+ */
+export function nutzerCacheHandler(inner: ICacheHandler, scope: string, beiZugriff: () => void = () => undefined): ICacheHandler {
+    const persoenlich = scope.startsWith('nutzer:');
+    const k = (key: string): string => {
+        if (persoenlich) beiZugriff();
+        return scope + key;
+    };
+    return {
+        get: (key) => inner.get(k(key)),
+        set: (key, value, ttlMs) => inner.set(k(key), value, ttlMs),
+        has: (key) => inner.has(k(key)),
+        getOrFetch: (key, ttlMs, factory) => inner.getOrFetch(k(key), ttlMs, factory),
+        invalidate: (key) => inner.invalidate(k(key)),
+        invalidateByPrefix: (prefix) => inner.invalidateByPrefix(k(prefix)),
+        prune: () => inner.prune(),
+        getTileFeatureCache: (): ITileFeatureCache => {
+            throw new Error('Persoenliche Base-Dogs bekommen den geteilten Tile-Feature-Cache nicht.');
+        },
+    };
+}

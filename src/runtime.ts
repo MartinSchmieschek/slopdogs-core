@@ -36,6 +36,16 @@ export {
     type KennelIdNameListEntry,
 } from './kennelImportTarget';
 
+// Anmeldung (0.3.4): der Anbieter der Verbindungen je Lauf (vom Server), die Lauf-Optionen und der Nutzer-Cache
+export {
+    BaseDogLauf,
+    istPersoenlicherBaseDog,
+    nutzerCacheHandler,
+    type BaseDogLaufOptionen,
+    type IVerbindungsAnbieter,
+    type VerbindungsAnfrageAnAnbieter,
+} from './baseDogLauf';
+
 // The watcher at the kennel gate (P4b) -- the marker the memory guard writes into a dog's error
 export { DOG_MEMPRESSURE_MARKER } from './core/entities/IDogRunObserver';
 

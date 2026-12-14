@@ -1,0 +1,307 @@
+/**
+ * Anmeldung als Baustein (0.3.4): `static anmeldung` an der Klasse, der Lauf-Kontext der Base-Dogs, die Verbindung
+ * nur fuer den ausfuehrenden Nutzer und nur fuer angemeldete Arten, der persoenliche Lauf und der Nutzer-Namensraum
+ * im Cache — und dass alte Dogs ohne `anmeldung` genau so laufen wie vorher.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+    Dog,
+    anmeldungenOf,
+    verlangteRechte,
+    type Anmeldung,
+    type IBaseDogLaufKontext,
+    type ICacheHandler,
+    type IHuntingDog,
+    type ITileFeatureCache,
+    type IVerbindung,
+} from '@martinschmieschek/slopdogs-core';
+import { KennelRun, type IVerbindungsAnbieter, type VerbindungsAnfrageAnAnbieter } from '@martinschmieschek/slopdogs-core/runtime';
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type DogClass = new (...args: any[]) => IHuntingDog<unknown>;
+
+/** Ein Cache im Speicher, der sich jeden Schluessel merkt. */
+class MerkCache implements ICacheHandler {
+    readonly keys: string[] = [];
+    private readonly rows = new Map<string, unknown>();
+    readonly tile = { marker: 'tile' } as unknown as ITileFeatureCache;
+    async get<T>(key: string): Promise<T | undefined> {
+        this.keys.push(key);
+        return this.rows.get(key) as T | undefined;
+    }
+    async set<T>(key: string, value: T): Promise<void> {
+        this.keys.push(key);
+        this.rows.set(key, value);
+    }
+    async has(key: string): Promise<boolean> {
+        this.keys.push(key);
+        return this.rows.has(key);
+    }
+    async getOrFetch<T>(key: string, _ttlMs: number, factory: () => Promise<T>): Promise<T> {
+        this.keys.push(key);
+        if (this.rows.has(key)) return this.rows.get(key) as T;
+        const value = await factory();
+        this.rows.set(key, value);
+        return value;
+    }
+    async invalidate(): Promise<void> {}
+    async invalidateByPrefix(): Promise<void> {}
+    async prune(): Promise<void> {}
+    getTileFeatureCache(): ITileFeatureCache {
+        return this.tile;
+    }
+}
+
+/** Ein Anbieter, der jede Anfrage notiert und fuer `verbunden` ein Verbindungsobjekt liefert. */
+class FakeAnbieter implements IVerbindungsAnbieter {
+    readonly anfragen: VerbindungsAnfrageAnAnbieter[] = [];
+    constructor(
+        private readonly verbunden: boolean,
+        private readonly freigabe = true,
+    ) {}
+    freigegeben(): boolean {
+        return this.freigabe;
+    }
+    async verbindung(anfrage: VerbindungsAnfrageAnAnbieter): Promise<IVerbindung | null> {
+        this.anfragen.push(anfrage);
+        if (!this.verbunden) return null;
+        return { art: 'google', fetch: async () => new Response('ok') };
+    }
+}
+
+/** Was ein Dog in seinem Lauf gesehen hat. */
+interface Gesehen {
+    kontext?: IBaseDogLaufKontext;
+    verbindung?: IVerbindung | null;
+    cache?: ICacheHandler;
+    tile?: ITileFeatureCache;
+}
+
+/** Ein alter Base-Dog: kein `anmeldung`, kein setLaufKontext — cacht und nimmt den Tile-Cache wie bisher. */
+function alterDog(gesehen: Gesehen): DogClass {
+    return class AlterDog extends Dog<string> {
+        get name() {
+            return 'AlterDog';
+        }
+        get required() {
+            return [] as DogClass[];
+        }
+        get optional() {
+            return [] as DogClass[];
+        }
+        setCacheHandler(handler: ICacheHandler) {
+            gesehen.cache = handler;
+        }
+        setTileFeatureCache(tile: ITileFeatureCache) {
+            gesehen.tile = tile;
+        }
+        protected yieldCollectorFactory = async () => gesehen.cache!.getOrFetch('wetter:52.1:8.7', 1000, async () => 'sonnig');
+    };
+}
+
+/** Ein Drive-artiger Dog: verlangt google mit drive.file, will den Kontext, cacht. */
+function driveDog(
+    gesehen: Gesehen,
+    anmeldung: readonly Anmeldung[] = [{ art: 'google', rechte: ['drive.file'], wozu: 'Dateien' }],
+): DogClass {
+    return class DriveTestDog extends Dog<string> {
+        static readonly anmeldung = anmeldung;
+        private kontext?: IBaseDogLaufKontext;
+        get name() {
+            return 'DriveTestDog';
+        }
+        get required() {
+            return [] as DogClass[];
+        }
+        get optional() {
+            return [] as DogClass[];
+        }
+        setLaufKontext(kontext: IBaseDogLaufKontext) {
+            this.kontext = kontext;
+            gesehen.kontext = kontext;
+        }
+        setCacheHandler(handler: ICacheHandler) {
+            gesehen.cache = handler;
+        }
+        setTileFeatureCache(tile: ITileFeatureCache) {
+            gesehen.tile = tile;
+        }
+        protected yieldCollectorFactory = async () => {
+            gesehen.verbindung = await this.kontext!.verbindung('google');
+            return gesehen.cache!.getOrFetch('liste', 1000, async () => (gesehen.verbindung ? 'privat' : 'oeffentlich'));
+        };
+    };
+}
+
+function kennelRun(name: string, cls: DogClass, cache: ICacheHandler, userId: string | null): KennelRun {
+    const run = new KennelRun(
+        { id: `anmeldung-${name}`, dogIds: [`base:${name}`] },
+        new Map([[name, cls]]),
+        async () => [],
+        {},
+        undefined,
+        [],
+        cache,
+    );
+    run.setCapabilityContext({ userId, isSuperUser: false });
+    return run;
+}
+
+test('Alter Dog ohne anmeldung: Cache-Schluessel unveraendert, Tile-Cache wie bisher, nie persoenlich', async () => {
+    const gesehen: Gesehen = {};
+    const cache = new MerkCache();
+    const anbieter = new FakeAnbieter(true);
+    const run = kennelRun('AlterDog', alterDog(gesehen), cache, 'nutzer-a');
+    const persoenlich: string[] = [];
+    run.setBaseDogLaufOptionen({ verbindungen: anbieter, beiPersoenlich: (g) => persoenlich.push(g) });
+    const season = await run.run();
+    assert.equal(season.exhausted.find((d) => d.name === 'AlterDog')?.collected, 'sonnig');
+    assert.deepEqual(cache.keys, ['wetter:52.1:8.7']);
+    assert.equal(gesehen.tile, cache.tile);
+    assert.deepEqual(anbieter.anfragen, []);
+    assert.deepEqual(persoenlich, []);
+    assert.deepEqual(run.persoenlicheNutzungen, []);
+});
+
+test('Alter Dog ohne Lauf-Optionen: laeuft wie vor 0.3.4', async () => {
+    const gesehen: Gesehen = {};
+    const cache = new MerkCache();
+    const run = new KennelRun(
+        { id: 'anmeldung-ohne', dogIds: ['base:AlterDog'] },
+        new Map([['AlterDog', alterDog(gesehen)]]),
+        async () => [],
+        {},
+        undefined,
+        [],
+        cache,
+    );
+    const season = await run.run();
+    assert.equal(season.exhausted.find((d) => d.name === 'AlterDog')?.collected, 'sonnig');
+    assert.deepEqual(cache.keys, ['wetter:52.1:8.7']);
+});
+
+test('Dog mit setLaufKontext, aber ohne anmeldung: Nutzer sichtbar, verbindung() null, Anbieter nie gefragt', async () => {
+    const gesehen: Gesehen = {};
+    const cache = new MerkCache();
+    const anbieter = new FakeAnbieter(true);
+    const run = kennelRun('DriveTestDog', driveDog(gesehen, []), cache, 'nutzer-a');
+    run.setBaseDogLaufOptionen({ verbindungen: anbieter });
+    await run.run();
+    assert.equal(gesehen.kontext?.nutzerId, 'nutzer-a');
+    assert.equal(gesehen.kontext?.anonym, false);
+    assert.equal(gesehen.verbindung, null);
+    assert.deepEqual(anbieter.anfragen, []);
+    assert.equal(gesehen.kontext?.persoenlich, false);
+    // ohne google-Anmeldung kein persoenlicher Dog: Schluessel ohne Namensraum
+    assert.deepEqual(cache.keys, ['liste']);
+});
+
+test('Anonymer Lauf: keine Verbindung, Anbieter nie gefragt, Cache im Namensraum anonym:', async () => {
+    const gesehen: Gesehen = {};
+    const cache = new MerkCache();
+    const anbieter = new FakeAnbieter(true);
+    const run = kennelRun('DriveTestDog', driveDog(gesehen), cache, null);
+    run.setBaseDogLaufOptionen({ verbindungen: anbieter });
+    const season = await run.run();
+    assert.equal(gesehen.kontext?.anonym, true);
+    assert.equal(gesehen.verbindung, null);
+    assert.deepEqual(anbieter.anfragen, []);
+    assert.deepEqual(run.persoenlicheNutzungen, []);
+    assert.deepEqual(cache.keys, ['anonym:liste']);
+    assert.equal(season.exhausted.find((d) => d.name === 'DriveTestDog')?.collected, 'oeffentlich');
+});
+
+test('Verbundener Nutzer: Verbindung mit den Rechten der Klasse, Lauf persoenlich, Cache je Nutzer, kein Tile-Cache', async () => {
+    const gesehen: Gesehen = {};
+    const cache = new MerkCache();
+    const anbieter = new FakeAnbieter(true);
+    const run = kennelRun('DriveTestDog', driveDog(gesehen), cache, 'nutzer-a');
+    const persoenlich: string[] = [];
+    run.setBaseDogLaufOptionen({ verbindungen: anbieter, beiPersoenlich: (g) => persoenlich.push(g) });
+    await run.run();
+    assert.ok(gesehen.verbindung);
+    assert.deepEqual(anbieter.anfragen, [{ art: 'google', rechte: ['drive.file'], dog: 'DriveTestDog' }]);
+    assert.deepEqual(persoenlich, ['verbindung:google', 'cache:nutzer']);
+    assert.deepEqual(run.persoenlicheNutzungen, ['verbindung:google', 'cache:nutzer']);
+    assert.equal(gesehen.kontext?.persoenlich, true);
+    assert.deepEqual(cache.keys, ['nutzer:nutzer-a:liste']);
+    assert.equal(gesehen.tile, undefined);
+    assert.throws(() => gesehen.cache!.getTileFeatureCache());
+    // Die Verbindung traegt kein Token: nur art und fetch.
+    assert.deepEqual(Object.keys(gesehen.verbindung!).sort(), ['art', 'fetch']);
+    assert.equal(JSON.stringify(gesehen.kontext), '"[base-dog-lauf]"');
+});
+
+test('Zwei Nutzer, derselbe persoenliche Dog: getrennte Cache-Eintraege', async () => {
+    const cache = new MerkCache();
+    const a: Gesehen = {};
+    const runA = kennelRun('DriveTestDog', driveDog(a), cache, 'nutzer-a');
+    runA.setBaseDogLaufOptionen({ verbindungen: new FakeAnbieter(true) });
+    await runA.run();
+    const b: Gesehen = {};
+    const runB = kennelRun('DriveTestDog', driveDog(b), cache, 'nutzer-b');
+    runB.setBaseDogLaufOptionen({ verbindungen: new FakeAnbieter(false) });
+    const season = await runB.run();
+    assert.equal(season.exhausted.find((d) => d.name === 'DriveTestDog')?.collected, 'oeffentlich');
+    assert.deepEqual(cache.keys, ['nutzer:nutzer-a:liste', 'nutzer:nutzer-b:liste']);
+    // B hat keine Verbindung, aber sein Nutzer-Namensraum ist benutzt: der Lauf bleibt persoenlich.
+    assert.deepEqual(runB.persoenlicheNutzungen, ['cache:nutzer']);
+});
+
+test('Ohne Freigabe (fremder Kennel): A sieht seinen eigenen Nutzer-Cache nicht, Namensraum anonym:', async () => {
+    const cache = new MerkCache();
+    const eigen: Gesehen = {};
+    const runEigen = kennelRun('DriveTestDog', driveDog(eigen), cache, 'nutzer-a');
+    runEigen.setBaseDogLaufOptionen({ verbindungen: new FakeAnbieter(true, true) });
+    await runEigen.run();
+    const fremd: Gesehen = {};
+    const anbieter = new FakeAnbieter(true, false);
+    const runFremd = kennelRun('DriveTestDog', driveDog(fremd), cache, 'nutzer-a');
+    runFremd.setBaseDogLaufOptionen({ verbindungen: anbieter });
+    const season = await runFremd.run();
+    assert.equal(season.exhausted.find((d) => d.name === 'DriveTestDog')?.collected, 'oeffentlich');
+    assert.deepEqual(cache.keys, ['nutzer:nutzer-a:liste', 'anonym:liste']);
+});
+
+test('Anbieter ohne Verbindung: null, nur der Nutzer-Cache macht den Lauf persoenlich', async () => {
+    const gesehen: Gesehen = {};
+    const run = kennelRun('DriveTestDog', driveDog(gesehen), new MerkCache(), 'nutzer-a');
+    run.setBaseDogLaufOptionen({ verbindungen: new FakeAnbieter(false) });
+    await run.run();
+    assert.equal(gesehen.verbindung, null);
+    assert.deepEqual(run.persoenlicheNutzungen, ['cache:nutzer']);
+});
+
+test('Ohne Anbieter (Server gibt keinen): verbindung() null auch fuer angemeldete Nutzer', async () => {
+    const gesehen: Gesehen = {};
+    const run = kennelRun('DriveTestDog', driveDog(gesehen), new MerkCache(), 'nutzer-a');
+    await run.run();
+    assert.equal(gesehen.verbindung, null);
+    assert.deepEqual(run.persoenlicheNutzungen, []);
+});
+
+test('anmeldungenOf: prueft die Form, verwirft Falsches, vereinigt Rechte', () => {
+    class Gemischt {
+        static readonly anmeldung = [
+            { art: 'google', rechte: ['drive.file', 'Drive.File'], wozu: ' Dateien ' },
+            { art: 'google', rechte: ['drive.readonly'], wozu: 'lesen' },
+            { art: 'google', rechte: ['https://evil.example/scope'], wozu: 'falsch' },
+            { art: 'google', rechte: [], wozu: 'leer' },
+            { art: 'apiKey', alias: 'windy', domains: ['api.windy.com'], wozu: 'Webcams' },
+            { art: 'apiKey', alias: 'Bad Alias', domains: ['api.windy.com'], wozu: 'falsch' },
+            { art: 'apiKey', alias: 'x', domains: ['10.0.0.1'], wozu: 'IP' },
+            { art: 'facebook', wozu: 'unbekannt' },
+            null,
+        ];
+    }
+    const liste = anmeldungenOf(Gemischt);
+    assert.deepEqual(JSON.parse(JSON.stringify(liste)), [
+        { art: 'google', rechte: ['drive.file'], wozu: 'Dateien' },
+        { art: 'google', rechte: ['drive.readonly'], wozu: 'lesen' },
+        { art: 'apiKey', alias: 'windy', domains: ['api.windy.com'], wozu: 'Webcams' },
+    ]);
+    assert.deepEqual(verlangteRechte(new Gemischt(), 'google'), ['drive.file', 'drive.readonly']);
+    assert.deepEqual(anmeldungenOf(class OhneFeld {}), []);
+    assert.ok(Object.isFrozen(liste));
+});

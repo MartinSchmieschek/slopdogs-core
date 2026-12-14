@@ -21,6 +21,8 @@ import { isTileCacheable } from './cache/tiling/ITileFeatureCache';
 import { withDogCacheStats } from './cache/withDogCacheStats';
 import type { IDogRunObserver } from './core/entities/IDogRunObserver';
 import { isRuntimeLogVerbose } from './runtimeLog';
+import { isLaufKontextEmpfaenger } from './anmeldung';
+import { BaseDogLauf, istPersoenlicherBaseDog, nutzerCacheHandler, type BaseDogLaufOptionen } from './baseDogLauf';
 
 /**
  * Arr, this prefix brands a dog as a base-class hound in the dogIds manifest.
@@ -107,6 +109,26 @@ export class KennelRun {
     private capabilityCtx?: VmGlobalCapabilityContext;
     private vmTimeoutMs?: number;
     private dogRunObserver?: IDogRunObserver;
+    private baseDogLaufOptionen: BaseDogLaufOptionen = {};
+    private baseDogLauf?: BaseDogLauf;
+
+    /**
+     * Lauf-Optionen fuer Base-Dogs (0.3.4): der Anbieter der Verbindungen des ausfuehrenden Nutzers und der
+     * Rueckruf, wenn der Lauf persoenlich wird. Ohne Aufruf bekommt jeder Base-Dog `verbindung() === null`.
+     * Wer ausfuehrt, kommt aus dem Capability-Kontext (`userId`); der Super-User ohne Nutzer ist anonym.
+     */
+    public setBaseDogLaufOptionen(optionen: BaseDogLaufOptionen | undefined): void {
+        this.baseDogLaufOptionen = optionen ? { ...optionen } : {};
+    }
+
+    /**
+     * Die Gruende, aus denen der letzte gefuellte Lauf persoenlich wurde (`verbindung:google`), oder leer.
+     * Persoenlich heisst: ein Base-Dog hat eine Nutzer-Verbindung bekommen — das Ergebnis gehoert nicht in
+     * einen geteilten Cache.
+     */
+    public get persoenlicheNutzungen(): readonly string[] {
+        return this.baseDogLauf?.persoenlicheNutzungen ?? [];
+    }
 
     /**
      * Set the watcher that hears of every single hound run of this kennel (P4b): outcome,
@@ -287,16 +309,33 @@ export class KennelRun {
             });
         }
 
+        // 0.3.4: Lauf-Kontext fuer Base-Dogs — wer ausfuehrt, seine Verbindungen, ob der Lauf persoenlich wurde.
+        // Nur Dogs, die setLaufKontext tragen; SerializedDogs (Sandbox) nie. Je fillKennel ein neuer Lauf.
+        const lauf = new BaseDogLauf(this.capabilityCtx?.userId || null, this.baseDogLaufOptionen);
+        this.baseDogLauf = lauf;
+        kennel.forEach((dog) => {
+            if (dog instanceof SerializedDog) return;
+            if (isLaufKontextEmpfaenger(dog)) dog.setLaufKontext(lauf.kontextFuer(dog));
+        });
+
         // Cache-Injection — every hound that implements ICacheable receives the cache handler,
-        // wrapped per hound so its hits and misses can be counted (P4b, withDogCacheStats)
+        // wrapped per hound so its hits and misses can be counted (P4b, withDogCacheStats).
+        // 0.3.4: ein persoenlicher Base-Dog (static anmeldung mit art google) cacht im Namensraum des Ausfuehrenden
+        // und bekommt den geteilten Tile-Feature-Cache nicht.
         if (this.cacheHandler) {
             const tileFeatureCache = this.cacheHandler.getTileFeatureCache();
+            // Erst jetzt: der Kennel ist gefuellt, der Server kennt alle Dogs und entscheidet ueber die Freigabe.
+            const cacheNamensraum = lauf.cacheNamensraum();
             kennel.forEach((dog) => {
+                const persoenlich = !(dog instanceof SerializedDog) && istPersoenlicherBaseDog(dog);
                 if (isCacheable(dog)) {
-                    dog.setCacheHandler(withDogCacheStats(this.cacheHandler!, dog));
+                    const handler = persoenlich
+                        ? nutzerCacheHandler(this.cacheHandler!, cacheNamensraum, () => lauf.nutzerCacheBenutzt())
+                        : this.cacheHandler!;
+                    dog.setCacheHandler(withDogCacheStats(handler, dog));
                     if (v) console.log(`[KennelRun.fillKennel] Cache-Handler injected into: ${dog.name}`);
                 }
-                if (isTileCacheable(dog)) {
+                if (isTileCacheable(dog) && !persoenlich) {
                     dog.setTileFeatureCache(tileFeatureCache);
                     if (v) console.log(`[KennelRun.fillKennel] Tile-Feature-Cache injected into: ${dog.name}`);
                 }
