@@ -7,18 +7,42 @@
  * Der Core kennt keine Tokens. Die Verbindungen liefert der Server als `IVerbindungsAnbieter` ueber die
  * Lauf-Optionen (`KennelRun.setBaseDogLaufOptionen`); der Core reicht nur die Anfrage des Dogs weiter und
  * merkt sich, dass der Lauf persoenlich wurde. Dog-Code in der Sandbox (SerializedDog) sieht davon nichts.
+ *
+ * 0.3.6: API-Schluessel kommen auf demselben Weg (`ISchluesselAnbieter` in den Lauf-Optionen, `kontext.schluessel`).
+ * Der Core prueft nur, dass die Klasse den Alias verlangt, und reicht ihre Domains weiter; welcher Schluessel es
+ * wird und alle Sperren (Domains, https, private Netze, Tageslimit) liegen im Server.
  */
 
 import type { ICacheHandler } from './cache/ICacheHandler';
 import type { ITileFeatureCache } from './cache/tiling/ITileFeatureCache';
 import {
     anmeldungenOf,
+    verlangteDomains,
     verlangteRechte,
     verlangtVerbindung,
     type IBaseDogLaufKontext,
+    type ISchluessel,
     type IVerbindung,
     type VerbindungsArt,
 } from './anmeldung';
+
+/** Was der Core beim Server anfragt (0.3.6): ein Schluessel unter diesem Alias, fuer diese Domains, fuer diesen Dog. */
+export interface SchluesselAnfrageAnAnbieter {
+    readonly alias: string;
+    /** Die Domains aus `static anmeldung` des Dogs fuer diesen Alias (vereinigt) — nie leer. */
+    readonly domains: readonly string[];
+    /** Der Name des Base-Dogs (fuer Log und Fehlermeldung). */
+    readonly dog: string;
+}
+
+/**
+ * Der Anbieter der API-Schluessel fuer GENAU einen Lauf (0.3.6), vom Server gebaut. Er kennt den Ausfuehrenden und den
+ * Kennel und entscheidet die Reihenfolge (eigener Schluessel, dann der fuer Besucher freigegebene des Besitzers). Der
+ * Core fragt ihn nur fuer Klassen, die den Alias in `static anmeldung` verlangen, und auch fuer anonyme Laeufe.
+ */
+export interface ISchluesselAnbieter {
+    schluessel(anfrage: SchluesselAnfrageAnAnbieter): Promise<ISchluessel | null>;
+}
 
 /** Was der Core beim Server anfragt: diese Art, mindestens diese Rechte, fuer diesen Dog. */
 export interface VerbindungsAnfrageAnAnbieter {
@@ -50,6 +74,8 @@ export interface IVerbindungsAnbieter {
 export interface BaseDogLaufOptionen {
     /** Verbindungen des ausfuehrenden Nutzers. Fehlt er (oder ist null), bekommt jeder Dog null. */
     verbindungen?: IVerbindungsAnbieter | null;
+    /** API-Schluessel fuer diesen Lauf (0.3.6). Fehlt er (oder ist null), bekommt jeder Dog `schluessel() === null`. */
+    schluessel?: ISchluesselAnbieter | null;
     /**
      * Gerufen, sobald ein Dog eine Nutzer-Verbindung bekommen hat — mit dem Grund (`verbindung:google`).
      * Der Server legt ein solches Ergebnis dann nicht im geteilten Ergebnis-Cache ab.
@@ -68,11 +94,16 @@ export function istPersoenlicherBaseDog(dog: unknown): boolean {
  */
 export class BaseDogLauf {
     private readonly gruende = new Set<string>();
+    // Echt privat (#): ein Base-Dog erreicht ueber seinen Kontext weder den Lauf noch die Anbieter — sonst kaeme er an
+    // Aliase und Verbindungen vorbei an seiner `static anmeldung`.
+    readonly #optionen: BaseDogLaufOptionen;
 
     constructor(
         readonly nutzerId: string | null,
-        private readonly optionen: BaseDogLaufOptionen = {},
-    ) {}
+        optionen: BaseDogLaufOptionen = {},
+    ) {
+        this.#optionen = optionen;
+    }
 
     /** Die Gruende, aus denen der Lauf persoenlich wurde (leer = nicht persoenlich). */
     get persoenlicheNutzungen(): readonly string[] {
@@ -89,7 +120,7 @@ export class BaseDogLauf {
      * Fuellen fragen — dann kennt der Server alle Dogs des Laufs.
      */
     cacheNamensraum(): string {
-        const freigegeben = !!this.nutzerId && this.optionen.verbindungen?.freigegeben?.() === true;
+        const freigegeben = !!this.nutzerId && this.#optionen.verbindungen?.freigegeben?.() === true;
         return freigegeben ? `nutzer:${encodeURIComponent(this.nutzerId!)}:` : 'anonym:';
     }
 
@@ -107,7 +138,7 @@ export class BaseDogLauf {
     async verbindungFuer(dog: { readonly name: string }, art: VerbindungsArt): Promise<IVerbindung | null> {
         if (!this.nutzerId) return null;
         if (!verlangtVerbindung(dog, art)) return null;
-        const anbieter = this.optionen.verbindungen;
+        const anbieter = this.#optionen.verbindungen;
         if (!anbieter || anbieter.freigegeben?.() !== true) return null;
         const verbindung = await anbieter.verbindung({ art, rechte: verlangteRechte(dog, art), dog: dog.name });
         if (!verbindung) return null;
@@ -115,39 +146,67 @@ export class BaseDogLauf {
         return verbindung;
     }
 
+    /**
+     * Fuer BaseDogLaufKontext (0.3.6): einen Schluessel anfragen — nur fuer einen Alias, den die Klasse verlangt, mit
+     * ihren Domains. Auch anonym: ob es fuer Besucher einen Schluessel gibt, entscheidet der Server. Ein Schluessel
+     * macht den Lauf nicht persoenlich (die Antworten der Dienste haengen nicht am Nutzer).
+     */
+    async schluesselFuer(dog: { readonly name: string }, alias: string): Promise<ISchluessel | null> {
+        if (typeof alias !== 'string') return null;
+        const domains = verlangteDomains(dog, alias);
+        if (domains.length === 0) return null;
+        const anbieter = this.#optionen.schluessel;
+        if (!anbieter) return null;
+        return anbieter.schluessel({ alias, domains, dog: dog.name });
+    }
+
     private markierePersoenlich(grund: string): void {
         const neu = !this.gruende.has(grund);
         this.gruende.add(grund);
-        if (neu) this.optionen.beiPersoenlich?.(grund);
+        if (neu) this.#optionen.beiPersoenlich?.(grund);
     }
 }
 
 /** Der Kontext eines Dogs: liest den Lauf, fragt je Art hoechstens einmal an. */
 class BaseDogLaufKontext implements IBaseDogLaufKontext {
-    private readonly anfragen = new Map<VerbindungsArt, Promise<IVerbindung | null>>();
+    readonly #anfragen = new Map<VerbindungsArt, Promise<IVerbindung | null>>();
+    readonly #schluesselAnfragen = new Map<string, Promise<ISchluessel | null>>();
+    // Echt privat (#): der Dog haelt diesen Kontext und darf den Lauf dahinter nicht erreichen.
+    readonly #lauf: BaseDogLauf;
+    readonly #dog: { readonly name: string };
 
-    constructor(
-        private readonly lauf: BaseDogLauf,
-        private readonly dog: { readonly name: string },
-    ) {}
+    constructor(lauf: BaseDogLauf, dog: { readonly name: string }) {
+        this.#lauf = lauf;
+        this.#dog = dog;
+    }
 
     get nutzerId(): string | null {
-        return this.lauf.nutzerId;
+        return this.#lauf.nutzerId;
     }
 
     get anonym(): boolean {
-        return this.lauf.nutzerId === null;
+        return this.#lauf.nutzerId === null;
     }
 
     get persoenlich(): boolean {
-        return this.lauf.persoenlich;
+        return this.#lauf.persoenlich;
     }
 
     verbindung(art: VerbindungsArt): Promise<IVerbindung | null> {
-        let pending = this.anfragen.get(art);
+        let pending = this.#anfragen.get(art);
         if (!pending) {
-            pending = this.lauf.verbindungFuer(this.dog, art);
-            this.anfragen.set(art, pending);
+            pending = this.#lauf.verbindungFuer(this.#dog, art);
+            this.#anfragen.set(art, pending);
+        }
+        return pending;
+    }
+
+    /** Je Alias hoechstens eine Anfrage im Lauf; ein Fehler des Anbieters gilt fuer den ganzen Lauf. */
+    schluessel(alias: string): Promise<ISchluessel | null> {
+        let pending = this.#schluesselAnfragen.get(alias);
+        if (!pending) {
+            pending = this.#lauf.schluesselFuer(this.#dog, alias);
+            this.#schluesselAnfragen.set(alias, pending);
         }
         return pending;
     }

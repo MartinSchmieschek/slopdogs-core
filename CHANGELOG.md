@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.6
+
+### Added
+- API keys in the run context of base dogs: `kontext.schluessel(alias)` returns an `ISchluessel` (`art`, `alias`, `herkunft` = `eigener` | `besitzer`, `fingerabdruck`, `fetch(url, init)`) or `null`. Only a class that declares `{ art: 'apiKey', alias }` in `static anmeldung` gets one; the core passes the alias, the declared domains (`verlangteDomains`) and the dog name to the server's provider (`ISchluesselAnbieter`, new option `schluessel` in `KennelRun.setBaseDogLaufOptionen`). One request per alias and run. Anonymous runs ask the provider too (the server decides whether a key the kennel owner shared for visitors applies).
+- The key object never carries the secret. `fetch` substitutes `{{key:<alias>}}` (`schluesselPlatzhalter(alias)`) on the server; which hosts it may call and how is the server's job.
+- `fingerabdruck`: a short, non-reversible fingerprint of the key value for the dog's own cache keys when an answer depends on the key (e.g. a plan tier); never the value.
+- Types `ISchluessel`, `SchluesselAnfrage`, `SchluesselHerkunft` and the helpers `verlangteDomains`, `schluesselPlatzhalter` in the main entry; `ISchluesselAnbieter`, `SchluesselAnfrageAnAnbieter` in `./runtime`.
+
+### Security
+- `isPrivateNetworkAddress` (worker `fetch` and the server's `keys.fetch`) also blocks 100.64.0.0/10 (CGNAT, e.g. cloud metadata at 100.100.100.200), 198.18.0.0/15, 224.0.0.0/4, 240.0.0.0/4 including 255.255.255.255 and ff00::/8. For NAT64 (64:ff9b::/96) and 6to4 (2002::/16) the embedded IPv4 decides.
+- The run context and the run behind it keep their state in true private fields (`#`). A base dog holding its context can no longer reach the run, the providers or another dog's requests and so cannot ask for an alias its class does not declare.
+
+### Unchanged
+- `IBaseDogLaufKontext.schluessel` is optional, so contexts from core < 0.3.6 and test doubles stay valid. A key does not make a run personal: no user namespace in the cache, the tile cache stays, the shared result cache stays. `verbindung('google')` and everything from 0.3.4/0.3.5 work as before. Sandbox dogs (`SerializedDog`) are not touched.
+
 ## 0.3.5
 
 ### Fixed

@@ -27,7 +27,8 @@ export { createPact } from './dogs/createPact';
 export type { DogEnvVar } from './envVars';
 
 // Anmeldung als Baustein (0.3.4): was ein Base-Dog an seiner Klasse verlangt (`static anmeldung`), sein
-// Lauf-Kontext (wer fuehrt aus, Verbindungen) und die Verbindung, die nie ein Token herausgibt
+// Lauf-Kontext (wer fuehrt aus, Verbindungen) und die Verbindung, die nie ein Token herausgibt;
+// 0.3.6: der API-Schluessel im Lauf-Kontext (`schluessel(alias)`), der nie den Klartext herausgibt
 export {
     type Anmeldung,
     type AnmeldungsArt,
@@ -36,12 +37,17 @@ export {
     type VerbindungsArt,
     type VerbindungsAnfrage,
     type IVerbindung,
+    type ISchluessel,
+    type SchluesselAnfrage,
+    type SchluesselHerkunft,
     type IBaseDogLaufKontext,
     type ILaufKontextEmpfaenger,
     isLaufKontextEmpfaenger,
     anmeldungenOf,
     verlangtVerbindung,
     verlangteRechte,
+    verlangteDomains,
+    schluesselPlatzhalter,
 } from './anmeldung';
 
 // The far-sailing dog

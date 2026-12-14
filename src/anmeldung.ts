@@ -16,7 +16,9 @@
  * Zwei Grundbausteine:
  *   - `google`: eine Google-Verbindung des ausfuehrenden Nutzers mit diesen Rechten (OAuth-Scopes,
  *     kurz wie `drive.file`). Zur Laufzeit holt der Dog sie ueber `kontext.verbindung('google')`.
- *   - `apiKey`: ein Schluessel im Key-Store des Nutzers unter diesem Alias, fuer diese Domains.
+ *   - `apiKey`: ein Schluessel im Key-Store des Nutzers unter diesem Alias, fuer diese Domains. Zur Laufzeit holt der
+ *     Dog ihn ueber `kontext.schluessel(alias)` (0.3.6): ein Objekt mit `fetch`, das `{{key:<alias>}}` serverseitig
+ *     ersetzt — den Klartext sieht der Dog nie.
  *
  * Diese Datei gehoert zum Vertrag (Haupteinstieg): nur Typen und reine Funktionen, keine Node-Builtins.
  */
@@ -72,6 +74,50 @@ export interface IVerbindung {
 }
 
 /**
+ * Was `ISchluessel.fetch` annimmt (0.3.6). Bewusst schmal: Methode, Kopfzeilen als Objekt, Text-Rumpf und ein
+ * Abbruch-Signal. Umleitungen, Proxy, Zugangsdaten und Ziel-Adresse bestimmt der Server, nie der Dog.
+ */
+export interface SchluesselAnfrage {
+    readonly method?: string;
+    readonly headers?: Readonly<Record<string, string>>;
+    readonly body?: string;
+    readonly signal?: AbortSignal;
+}
+
+/**
+ * Woher der Schluessel in diesem Lauf kommt (0.3.6): `eigener` = aus dem Key-Store des Ausfuehrenden,
+ * `besitzer` = ein Schluessel des Kennel-Besitzers, den er fuer Besucher seiner Kennels freigegeben hat.
+ */
+export type SchluesselHerkunft = 'eigener' | 'besitzer';
+
+/** Der Platzhalter, den der Server in URL, Kopfzeilen-Werten und Rumpf durch den Schluessel ersetzt. */
+export function schluesselPlatzhalter(alias: string): string {
+    return `{{key:${alias}}}`;
+}
+
+/**
+ * Ein API-Schluessel fuer genau einen Lauf und genau einen Alias (0.3.6).
+ *
+ * Traegt nie den Klartext — es gibt kein Feld und keine Methode dafuer. `fetch` ersetzt
+ * `{{key:<alias>}}` (`schluesselPlatzhalter`) serverseitig in URL, Kopfzeilen-Werten und Rumpf, ruft nur https-Hosts,
+ * die sowohl der Dog in `static anmeldung` nennt als auch der Schluessel erlaubt, nie private Netze, folgt keiner
+ * Umleitung und gibt eine Antwort zurueck, in der der Wert nicht mehr vorkommt.
+ */
+export interface ISchluessel {
+    readonly art: 'apiKey';
+    readonly alias: string;
+    readonly herkunft: SchluesselHerkunft;
+    /**
+     * Ein kurzer Fingerabdruck des Schluessels (Hex), stabil fuer denselben Wert, nicht umkehrbar und ohne Bezug zum
+     * Wert fuer jeden ohne den Master-Key des Servers. Fuer Cache-Schluessel von Dogs, deren Antwort vom Schluessel
+     * abhaengt (z. B. Tarifstufe); nie der Wert selbst.
+     */
+    readonly fingerabdruck: string;
+    /** Wie `fetch`, mit dem Schluessel. Die Antwort ist eine normale Response (Rumpf als Text, Wert entfernt). */
+    fetch(url: string, init?: SchluesselAnfrage): Promise<Response>;
+}
+
+/**
  * Was ein Base-Dog je Lauf ueber diesen Lauf erfaehrt. Der Kontext gilt nur fuer den Lauf, in dem er
  * gesetzt wurde; der naechste Lauf baut eine neue Dog-Instanz mit neuem Kontext.
  */
@@ -89,6 +135,16 @@ export interface IBaseDogLaufKontext {
      * Ergebnis-Cache.
      */
     verbindung(art: VerbindungsArt): Promise<IVerbindung | null>;
+    /**
+     * Ein API-Schluessel unter diesem Alias (0.3.6) — nur, wenn die Klasse ihn in `static anmeldung` als
+     * `{ art: 'apiKey', alias }` verlangt. Welcher Schluessel es wird, entscheidet der Server: zuerst ein eigener des
+     * Ausfuehrenden, sonst ein fuer Besucher freigegebener des Kennel-Besitzers (nur in dessen Kennels, mit
+     * Tageslimit), sonst null. Ein Schluessel macht den Lauf nicht persoenlich.
+     *
+     * Optional, damit Kontexte aus core < 0.3.6 (und Attrappen in Tests) gueltig bleiben: fehlt die Methode, kennt der
+     * Server keine Schluessel im Lauf-Kontext.
+     */
+    schluessel?(alias: string): Promise<ISchluessel | null>;
     /** Hat in diesem Lauf ein Dog eine Nutzer-Verbindung bekommen? */
     readonly persoenlich: boolean;
 }
@@ -141,6 +197,18 @@ export function anmeldungenOf(dogClassOrInstance: unknown): readonly Anmeldung[]
 /** Verlangt diese Klasse eine Verbindung dieser Art? */
 export function verlangtVerbindung(dogClassOrInstance: unknown, art: VerbindungsArt): boolean {
     return anmeldungenOf(dogClassOrInstance).some((a) => a.art === art);
+}
+
+/**
+ * Die Domains, die diese Klasse fuer einen API-Schluessel unter diesem Alias verlangt (vereinigt, sortiert). Leer =
+ * die Klasse verlangt den Alias nicht (0.3.6).
+ */
+export function verlangteDomains(dogClassOrInstance: unknown, alias: string): readonly string[] {
+    const domains = new Set<string>();
+    for (const a of anmeldungenOf(dogClassOrInstance)) {
+        if (a.art === 'apiKey' && a.alias === alias) for (const d of a.domains) domains.add(d);
+    }
+    return Object.freeze([...domains].sort());
 }
 
 /** Die Rechte, die diese Klasse fuer eine Verbindungsart verlangt (vereinigt, sortiert). */
