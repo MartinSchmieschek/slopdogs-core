@@ -26,6 +26,24 @@ export { createPact } from './dogs/createPact';
 // Env-Variablen als Metadaten: Dog-Pakete liefern sie unter <paket>/env (P2.7)
 export type { DogEnvVar } from './envVars';
 
+// Anmeldung als Baustein (0.3.4): was ein Base-Dog an seiner Klasse verlangt (`static anmeldung`), sein
+// Lauf-Kontext (wer fuehrt aus, Verbindungen) und die Verbindung, die nie ein Token herausgibt
+export {
+    type Anmeldung,
+    type AnmeldungsArt,
+    type GoogleAnmeldung,
+    type ApiKeyAnmeldung,
+    type VerbindungsArt,
+    type VerbindungsAnfrage,
+    type IVerbindung,
+    type IBaseDogLaufKontext,
+    type ILaufKontextEmpfaenger,
+    isLaufKontextEmpfaenger,
+    anmeldungenOf,
+    verlangtVerbindung,
+    verlangteRechte,
+} from './anmeldung';
+
 // The far-sailing dog
 export { FetchBaseDog } from './platform/FetchBaseDog';
 
