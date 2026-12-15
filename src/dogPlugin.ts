@@ -172,6 +172,16 @@ export interface PluginWerkzeug {
     behandle(args: Readonly<Record<string, unknown>>, aufrufer: { readonly nutzerId: string | null }): Promise<PluginWerkzeugErgebnis>;
 }
 
+/**
+ * @deprecated Seit 0.3.8 ohne Wirkung: Der Server montiert keine Kurzwege mehr (`/f/` entfaellt). Bleibt nur als Typ,
+ * damit 0.3.x keine Export-Flaeche verliert; wird mit dem naechsten Major-Sprung entfernt.
+ */
+export interface PluginKurzweg {
+    readonly praefix: string;
+    readonly idMuster: RegExp;
+    ziel(id: string): string;
+}
+
 /** Ein Kennel, den der Server beim Start ohne Besitzer anlegt (system_owned), wenn er fehlt. */
 export interface PluginSystemKennel {
     readonly id: string;

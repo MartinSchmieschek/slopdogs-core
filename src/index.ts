@@ -100,6 +100,7 @@ export {
     type PluginWerkzeug,
     type PluginWerkzeugErgebnis,
     type PluginDateiGrenzen,
+    type PluginKurzweg,
     type PluginSystemKennel,
     type PluginAblage,
     type AblageDatei,
