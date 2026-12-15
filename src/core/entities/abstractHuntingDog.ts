@@ -13,6 +13,7 @@
 import { DogClass, IHuntingDog } from './IHuntingDog';
 import { IHuntingSeason } from './IHuntingSeason';
 import { isRuntimeLogVerbose } from '../../runtimeLog';
+import { DateiErgebnis, istDateiAusgabe, type DateiHerkunft } from '../../dateiAusgabe';
 
 /**
  * Arr, the abstract Dog -- the skeletal hull upon which every hunting hound is built,
@@ -182,6 +183,11 @@ export abstract class Dog<Y> implements IHuntingDog<Y> {
         return true;
     }
 
+    /** Woher eine Datei-Ausgabe dieses Dogs kommt — Sandbox-Dogs ueberschreiben das (0.3.7). */
+    protected get dateiHerkunft(): DateiHerkunft {
+        return 'base';
+    }
+
     /** The yield collector -- the eldritch factory that produces this hound's plunder */
     protected abstract yieldCollectorFactory: (season: IHuntingSeason) => Promise<Y>;
 
@@ -203,6 +209,9 @@ export abstract class Dog<Y> implements IHuntingDog<Y> {
             if (value instanceof Date) return false;
             if (value instanceof RegExp) return false;
             if (typeof Buffer !== 'undefined' && Buffer.isBuffer(value)) return false;
+            // Binaerdaten und Datei-Ergebnisse (private Felder) gehen ungewickelt durch (0.3.7).
+            if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return false;
+            if (value instanceof DateiErgebnis) return false;
             return true;
         };
 
@@ -246,6 +255,8 @@ export abstract class Dog<Y> implements IHuntingDog<Y> {
                         const sourceName = sourceInstanceTarget.name;
                         const sourceId = (sourceInstanceTarget as any).storageId || sourceName;
 
+                        // Ein Datei-Ergebnis haelt seinen Inhalt in privaten Feldern: ein Proxy davor wuerde jeden Zugriff brechen.
+                        if (collected instanceof DateiErgebnis) return collected;
                         // Proxy around collected -- tracks all property access recursively into the deep
                         const trackedCollected = createTrackedObject(collected, sourceInstanceTarget, '');
 
@@ -325,7 +336,9 @@ export abstract class Dog<Y> implements IHuntingDog<Y> {
             try {
                 // Wrap the season in a tracking proxy -- the void watches all data reads
                 const trackedSeason = this.createTrackedSeason(season);
-                this.result = await this.yieldCollectorFactory(trackedSeason);
+                const roh = await this.yieldCollectorFactory(trackedSeason);
+                // Datei-Ausgabe (0.3.7, opt-in): die Form `{ art: 'datei', … }` wird ein gepruefter DateiErgebnis.
+                this.result = (istDateiAusgabe(roh) ? DateiErgebnis.aus(roh, this.dateiHerkunft) : roh) as Y;
                 return this.result;
             } catch (e) {
                 throw e;

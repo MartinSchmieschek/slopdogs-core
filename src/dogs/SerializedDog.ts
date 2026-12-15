@@ -20,6 +20,7 @@ import { Worker } from 'worker_threads';
 import { transform as sucraseTransform } from 'sucrase';
 import { envFirst, isRuntimeLogVerbose } from '../runtimeLog';
 import { ILineDoc } from './lineDocs';
+import { DateiAusgabeFehler, DateiErgebnis, SANDBOX_DATEI_MAX_BYTES, type DateiHerkunft } from '../dateiAusgabe';
 
 /**
  * ============================================================
@@ -534,6 +535,52 @@ const SANDBOX_WORKER_SOURCE = `
         return proxy;
     }
 
+    // Datei-Ausgabe eines Sandbox-Dogs: { art: 'datei', name, mimeType, inhalt: Uint8Array | ArrayBuffer | string }.
+    // Arrays aus dem vm-Kontext sind aus einem anderen Realm: erkannt per ArrayBuffer.isView / toString, nie instanceof.
+    // Alles andere (auch art: 'datei' ohne Bytes oder Text) bleibt ein normales Ergebnis.
+    const AB_LAENGE = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get;
+    const TA_PROTO = Object.getPrototypeOf(Uint8Array.prototype);
+    const TA_LAENGE = Object.getOwnPropertyDescriptor(TA_PROTO, 'byteLength').get;
+    const TA_PUFFER = Object.getOwnPropertyDescriptor(TA_PROTO, 'buffer').get;
+    const TA_VERSATZ = Object.getOwnPropertyDescriptor(TA_PROTO, 'byteOffset').get;
+    function zuGross(max) {
+        const fehler = new Error('The file is larger than ' + max + ' bytes (limit for sandbox dogs).');
+        fehler.dateiCode = 'zu_gross';
+        return fehler;
+    }
+    function dateiAusErgebnis(raw, max) {
+        if (!raw || typeof raw !== 'object' || raw.art !== 'datei') return null;
+        const name = raw.name, mimeType = raw.mimeType, inhalt = raw.inhalt;
+        if (typeof name !== 'string' || typeof mimeType !== 'string') return null;
+        // Laengen ueber die eingebauten Getter (pruefen den internen Slot, gehen ueber Realms): ein Objekt, das sich nur als
+        // ArrayBuffer ausgibt (Symbol.toStringTag), wirft hier, und die Grenze greift, BEVOR etwas kopiert wird.
+        let quelle;
+        if (typeof inhalt === 'string') {
+            if (inhalt.length > max) throw zuGross(max);
+            quelle = new TextEncoder().encode(inhalt);
+        } else if (inhalt && typeof inhalt === 'object' && ArrayBuffer.isView(inhalt) && Object.prototype.toString.call(inhalt) === '[object Uint8Array]') {
+            const laenge = TA_LAENGE.call(inhalt);
+            if (laenge > max) throw zuGross(max);
+            quelle = new Uint8Array(TA_PUFFER.call(inhalt), TA_VERSATZ.call(inhalt), laenge);
+        } else if (inhalt && typeof inhalt === 'object' && Object.prototype.toString.call(inhalt) === '[object ArrayBuffer]') {
+            let laenge;
+            try {
+                laenge = AB_LAENGE.call(inhalt);
+            } catch (e) {
+                return null;
+            }
+            if (laenge > max) throw zuGross(max);
+            quelle = new Uint8Array(inhalt, 0, laenge);
+        } else {
+            return null;
+        }
+        if (quelle.byteLength > max) throw zuGross(max);
+        const bytes = new Uint8Array(quelle.byteLength);
+        bytes.set(quelle);
+        const etag = typeof raw.etag === 'string' ? raw.etag : null;
+        return { kopf: { name, mimeType, etag }, bytes };
+    }
+
     // The init payload arrives via postMessage (async transport) rather than workerData
     // (sync structured-clone on construction), so any clone failure surfaces here --
     // inside the worker -- with a clear error, not as a cryptic synchronous throw from
@@ -552,7 +599,7 @@ const SANDBOX_WORKER_SOURCE = `
         if (initFired) return;
         initFired = true;
         try {
-            const { wrappedCode, contextObj, bridgeNamespaces, fetchMaxBodyBytes } = msg;
+            const { wrappedCode, contextObj, bridgeNamespaces, fetchMaxBodyBytes, dateiMaxBytes } = msg;
             if (typeof fetchMaxBodyBytes === 'number' && fetchMaxBodyBytes > 0) maxFetchBodyBytes = fetchMaxBodyBytes;
             const bridges = {};
             for (const entry of (bridgeNamespaces || [])) {
@@ -566,6 +613,13 @@ const SANDBOX_WORKER_SOURCE = `
             });
             const script = new vm.Script(wrappedCode);
             const raw = await script.runInContext(context);
+            // Datei-Ausgabe (0.3.7): Bytes oder Text unter der festen Grenze, VOR dem JSON-Rundlauf (der verliert Bytes).
+            // Die Bytes werden in ein Array dieses Realms kopiert und uebertragen (transfer), nicht noch einmal geklont.
+            const datei = dateiAusErgebnis(raw, typeof dateiMaxBytes === 'number' && dateiMaxBytes > 0 ? dateiMaxBytes : 0);
+            if (datei) {
+                parentPort.postMessage({ ok: true, datei: datei.kopf, bytes: datei.bytes }, [datei.bytes.buffer]);
+                return;
+            }
             // Strip realm + non-cloneable via JSON roundtrip.
             // Loss-set: Date, undefined, BigInt, Map, Set, RegExp, functions.
             // Pure data passes through cleanly.
@@ -581,6 +635,7 @@ const SANDBOX_WORKER_SOURCE = `
                 ok: false,
                 error: (err && err.message) ? err.message : String(err),
                 stack: err && err.stack ? err.stack : undefined,
+                dateiCode: err && err.dateiCode === 'zu_gross' ? 'zu_gross' : undefined,
             });
         }
     });
@@ -1141,6 +1196,23 @@ export class SerializedDog<T> extends Dog<T> {
         });
     }
 
+    /** Dateien aus der Sandbox: nur Bytes oder Text, mit der festen Grenze (0.3.7). */
+    protected override get dateiHerkunft(): DateiHerkunft {
+        return 'sandbox';
+    }
+
+    /** Baut aus der Worker-Nachricht ein DateiErgebnis; alles Unerwartete wird ein Fehler, nie stille Daten. */
+    private dateiVomWorker(kopf: unknown, bytes: unknown): DateiErgebnis {
+        const k = (kopf ?? {}) as { name?: unknown; mimeType?: unknown; etag?: unknown };
+        if (!(bytes instanceof Uint8Array) || typeof k.name !== 'string' || typeof k.mimeType !== 'string') {
+            throw new DateiAusgabeFehler('nur_bytes', `SerializedDog ${this.storageId}: malformed file result from the sandbox.`, 502);
+        }
+        return DateiErgebnis.aus(
+            { art: 'datei', name: k.name, mimeType: k.mimeType, etag: typeof k.etag === 'string' ? k.etag : null, inhalt: bytes },
+            'sandbox',
+        );
+    }
+
     /** The yield collector -- delegates to runExternalCode, where the spirit's incantation is executed */
     protected yieldCollectorFactory: (season: IHuntingSeason) => Promise<T> = (season: IHuntingSeason) => {
         return this.runExternalCode(season);
@@ -1478,8 +1550,20 @@ export class SerializedDog<T> extends Dog<T> {
                             return;
                         }
                         if (msg && typeof msg.ok === 'boolean') {
-                            if (msg.ok) {
+                            if (msg.ok && msg.datei) {
+                                // Datei-Ausgabe: der Host baut das Ergebnis (prueft Grenze, Name, Typ noch einmal).
+                                settle(() => {
+                                    try {
+                                        resolve(this.dateiVomWorker(msg.datei, msg.bytes) as T);
+                                    } catch (err) {
+                                        reject(err);
+                                    }
+                                });
+                            } else if (msg.ok) {
                                 settle(() => resolve(msg.result as T));
+                            } else if (msg.dateiCode === 'zu_gross') {
+                                const message = String(msg.error ?? 'file too large');
+                                settle(() => reject(new DateiAusgabeFehler('zu_gross', message, 413)));
                             } else {
                                 const message = msg.error ?? 'unknown sandbox error';
                                 settle(() => reject(new Error(message)));
@@ -1513,6 +1597,7 @@ export class SerializedDog<T> extends Dog<T> {
                             contextObj: safeContext,
                             bridgeNamespaces,
                             fetchMaxBodyBytes: resolveDogFetchMaxBodyBytes(),
+                            dateiMaxBytes: SANDBOX_DATEI_MAX_BYTES,
                         });
                     } catch (postErr: any) {
                         settle(() =>

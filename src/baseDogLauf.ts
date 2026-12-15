@@ -21,7 +21,9 @@ import {
     verlangteRechte,
     verlangtVerbindung,
     type IBaseDogLaufKontext,
+    type IKennelAblage,
     type ISchluessel,
+    type LaufFreigabe,
     type IVerbindung,
     type VerbindungsArt,
 } from './anmeldung';
@@ -70,12 +72,45 @@ export interface IVerbindungsAnbieter {
     freigegeben?(): boolean;
 }
 
+/** Was der Core beim Server anfragt (0.3.7): eine Freigabe fuer diesen Dog; `klasse` fuer die Paketpruefung. */
+export interface FreigabeAnfrageAnAnbieter {
+    readonly publicId: string;
+    readonly dog: string;
+    readonly klasse: unknown;
+}
+
+/** Die Freigabe-Tabelle fuer GENAU einen Lauf (0.3.7), vom Server gebaut. */
+export interface IFreigabenAnbieter {
+    freigabe(anfrage: FreigabeAnfrageAnAnbieter): Promise<LaufFreigabe | null>;
+}
+
+/** Was der Core beim Server anfragt (0.3.7): die Ablage fuer diesen Dog, mit den Rechten aus `static anmeldung`. */
+export interface AblageAnfrageAnAnbieter {
+    readonly dog: string;
+    readonly klasse: unknown;
+    readonly rechte: readonly string[];
+}
+
+/**
+ * Die Ablage fuer GENAU einen Lauf (0.3.7), vom Server gebaut: er kennt Ausfuehrenden, Kennel, Besitzer, Stufe und
+ * Freigabe und entscheidet, ob und wohin geschrieben wird.
+ */
+export interface IAblageAnbieter {
+    ablage(anfrage: AblageAnfrageAnAnbieter): Promise<IKennelAblage | null>;
+}
+
 /** Die Lauf-Optionen fuer Base-Dogs, vom Server je Lauf gesetzt. */
 export interface BaseDogLaufOptionen {
     /** Verbindungen des ausfuehrenden Nutzers. Fehlt er (oder ist null), bekommt jeder Dog null. */
     verbindungen?: IVerbindungsAnbieter | null;
     /** API-Schluessel fuer diesen Lauf (0.3.6). Fehlt er (oder ist null), bekommt jeder Dog `schluessel() === null`. */
     schluessel?: ISchluesselAnbieter | null;
+    /** Rohe Query-Werte (0.3.7), Gross/Klein wie gesendet, fuer `kontext.rohParameter`. */
+    rohQuery?: Readonly<Record<string, string>> | null;
+    /** Freigabe-Tabelle fuer diesen Lauf (0.3.7). Fehlt er, bekommt jeder Dog `freigabe() === null`. */
+    freigaben?: IFreigabenAnbieter | null;
+    /** Ablage fuer diesen Lauf (0.3.7). Fehlt er, bekommt jeder Dog `ablage() === null`. */
+    ablage?: IAblageAnbieter | null;
     /**
      * Gerufen, sobald ein Dog eine Nutzer-Verbindung bekommen hat — mit dem Grund (`verbindung:google`).
      * Der Server legt ein solches Ergebnis dann nicht im geteilten Ergebnis-Cache ab.
@@ -160,6 +195,41 @@ export class BaseDogLauf {
         return anbieter.schluessel({ alias, domains, dog: dog.name });
     }
 
+    /** Fuer BaseDogLaufKontext (0.3.7): der rohe Query-Wert. */
+    rohParameter(name: string): string | null {
+        const roh = this.#optionen.rohQuery;
+        if (!roh || typeof name !== 'string' || !Object.prototype.hasOwnProperty.call(roh, name)) return null;
+        const wert = roh[name];
+        return typeof wert === 'string' ? wert : null;
+    }
+
+    /** Fuer BaseDogLaufKontext (0.3.7): eine Freigabe nachschlagen (der Server prueft das Paket der Klasse). */
+    async freigabeFuer(dog: { readonly name: string }, publicId: string): Promise<LaufFreigabe | null> {
+        if (typeof publicId !== 'string' || publicId.length === 0 || publicId.length > 200) return null;
+        const anbieter = this.#optionen.freigaben;
+        if (!anbieter) return null;
+        return anbieter.freigabe({ publicId, dog: dog.name, klasse: (dog as { constructor?: unknown }).constructor });
+    }
+
+    /**
+     * Fuer BaseDogLaufKontext (0.3.7): die Ablage anfragen — nur fuer Klassen mit Google-Anmeldung, auch anonym (ob
+     * Besucher schreiben duerfen, entscheidet der Server). Eine Ablage macht den Lauf persoenlich: sonst kaeme ein
+     * Treffer aus dem Ergebnis-Cache ohne den Schreibvorgang zurueck.
+     */
+    async ablageFuer(dog: { readonly name: string }): Promise<IKennelAblage | null> {
+        if (!verlangtVerbindung(dog, 'google')) return null;
+        const anbieter = this.#optionen.ablage;
+        if (!anbieter) return null;
+        const ablage = await anbieter.ablage({
+            dog: dog.name,
+            klasse: (dog as { constructor?: unknown }).constructor,
+            rechte: verlangteRechte(dog, 'google'),
+        });
+        if (!ablage) return null;
+        this.markierePersoenlich('ablage:google');
+        return ablage;
+    }
+
     private markierePersoenlich(grund: string): void {
         const neu = !this.gruende.has(grund);
         this.gruende.add(grund);
@@ -171,6 +241,7 @@ export class BaseDogLauf {
 class BaseDogLaufKontext implements IBaseDogLaufKontext {
     readonly #anfragen = new Map<VerbindungsArt, Promise<IVerbindung | null>>();
     readonly #schluesselAnfragen = new Map<string, Promise<ISchluessel | null>>();
+    #ablage: Promise<IKennelAblage | null> | null = null;
     // Echt privat (#): der Dog haelt diesen Kontext und darf den Lauf dahinter nicht erreichen.
     readonly #lauf: BaseDogLauf;
     readonly #dog: { readonly name: string };
@@ -209,6 +280,20 @@ class BaseDogLaufKontext implements IBaseDogLaufKontext {
             this.#schluesselAnfragen.set(alias, pending);
         }
         return pending;
+    }
+
+    rohParameter(name: string): string | null {
+        return this.#lauf.rohParameter(name);
+    }
+
+    freigabe(publicId: string): Promise<LaufFreigabe | null> {
+        return this.#lauf.freigabeFuer(this.#dog, publicId);
+    }
+
+    /** Hoechstens eine Anfrage je Dog und Lauf. */
+    ablage(): Promise<IKennelAblage | null> {
+        if (!this.#ablage) this.#ablage = this.#lauf.ablageFuer(this.#dog);
+        return this.#ablage;
     }
 
     /** Der Kontext gehoert in keine Ausgabe. */

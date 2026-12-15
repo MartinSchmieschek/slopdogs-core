@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.7
+
+### Added
+- File output (opt-in): a dog that returns `{ art: 'datei', name, mimeType, inhalt }` delivers a file instead of text. The core turns it into a frozen `DateiErgebnis` (content in a private field, JSON shows only `{ art, name, mimeType, groesse }`). Base dogs may deliver bytes, text, a `ReadableStream` or a `DateiQuelle` (`lade(range, signal)`, for 206 ranges), up to `DATEI_MAX_BYTES` (25 MB). Sandbox dogs (`SerializedDog`) deliver bytes (`Uint8Array`/`ArrayBuffer`) or text only, up to `SANDBOX_DATEI_MAX_BYTES` (8 MiB); the worker copies them out of the isolate and transfers them, never through JSON. The type is a suggestion; the server decides how to serve it.
+- `DateiQuelle.verwerfe?()` lets a source release a held response when the server does not read it; `DateiErgebnis.verwerfe()` calls it.
+- `kopfAusQuelle` (only with a `DateiQuelle`): name and type come from the source's response (`Content-Type`, `Content-Disposition`), so a run need not fetch anything ahead. Helpers `bereinigeDateiname` (well-formed, no Cc/Cf such as U+202E, cut at code point boundaries to `DATEINAME_MAX` 255), `bereinigeMimeType`, `dateinameAusDisposition`.
+- `DateiAusgabeFehler(code, message, status)` and `istDateiAusgabeFehler`: a failed file output with an HTTP status (400, 404, 413, 416, 502, 503). The harvester brands the dog with `__dateiFehler = { code, status }` next to `__error`.
+- `static ausgabe` on a base dog class (`ausgabeVon`): declares file output, its types, range support and query inputs for the API docs.
+- Run context (optional methods): `rohParameter(name)` (query value with its case; the QueryRetriever lowercases), `freigabe(publicId)` (the server's share table; the server decides which classes may ask), `ablage()` (writing into the kennel folder of a Drive; marks the run personal). New run options `rohQuery`, `freigaben`, `ablage` with `IFreigabenAnbieter`/`IAblageAnbieter` in `./runtime`.
+- `PluginAblage.schreibe(verbindung, kennelId, datei, ziel?)`: `ziel.nutzerId` names whose Drive is written; the plugin never replaces a file that user shared.
+- Plugin interface types (`IDogPlugin`, `IPluginHost`, `IPluginInstanz`, …): a base dog package brings MCP tools, REST routes, a short link, a system kennel and a kennel store via `static plugin` on a class; the server registers them only from the config.
+
+### Security
+- The sandbox worker reads lengths of bytes through the built-in getters (internal slot, works across realms) and checks the 8 MiB limit before copying; an object that only claims to be an `ArrayBuffer` (`Symbol.toStringTag`) is not a file and allocates nothing.
+
+### Unchanged
+- Every result that is not exactly a file output stays as it was (including Base64 strings and objects with `art: 'datei'` but no bytes or text). Typed arrays and `ArrayBuffer` in parent results are no longer wrapped in the tracking proxy (they broke under it); everything else is tracked as before.
+
 ## 0.3.6
 
 ### Added

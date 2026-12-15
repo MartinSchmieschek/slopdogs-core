@@ -13,6 +13,7 @@
 import { Dog } from './core/entities/abstractHuntingDog';
 import { IHuntingDog } from './core/entities/IHuntingDog';
 import { IHuntingSeason } from './core/entities/IHuntingSeason';
+import { istDateiAusgabeFehler } from './dateiAusgabe';
 import { isRuntimeLogVerbose } from './runtimeLog';
 import { classifyDogError, type DogRunOutcome, type IDogRunObserver } from './core/entities/IDogRunObserver';
 import { dogCacheStatsOf } from './cache/withDogCacheStats';
@@ -110,6 +111,9 @@ export class SeasonRunner {
             }
             // The hunt has failed -- store the horror in the dog's error brand
             (dog as any).__error = e instanceof Error ? e.message : String(e);
+            // Datei-Ausgabe (0.3.7): Status und Code eines DateiAusgabeFehlers fuer die Antwort des Servers.
+            if (istDateiAusgabeFehler(e))
+                (dog as unknown as { __dateiFehler?: unknown }).__dateiFehler = { code: e.code, status: e.status };
             errorMessage = (dog as any).__error;
             outcome = classifyDogError(errorMessage as string);
             // Add the dog to exhausted regardless -- even failed hunts leave their mark

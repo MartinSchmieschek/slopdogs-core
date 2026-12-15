@@ -145,8 +145,55 @@ export interface IBaseDogLaufKontext {
      * Server keine Schluessel im Lauf-Kontext.
      */
     schluessel?(alias: string): Promise<ISchluessel | null>;
+    /**
+     * Der rohe Wert eines Query-Parameters (0.3.7), Gross/Klein wie gesendet — der QueryRetriever senkt Werte ab, IDs
+     * wie `?datei=` brauchen sie aber unveraendert. null, wenn der Parameter fehlt. Optional (core < 0.3.7).
+     */
+    rohParameter?(name: string): string | null;
+    /**
+     * Eine Datei-Freigabe aus der Freigabe-Tabelle des Servers (0.3.7). Nur fuer Klassen aus einem Paket, das ein Plugin
+     * stellt (entscheidet der Server); sonst und fuer unbekannte IDs null. Optional (core < 0.3.7).
+     */
+    freigabe?(publicId: string): Promise<LaufFreigabe | null>;
+    /**
+     * Die Ablage dieses Kennels (0.3.7, Teil 7.9): Schreiben in den Unterordner `SlopDogs/<kennel>` im Drive — des
+     * Ausfuehrenden (Stufe „nur ich“) oder des Besitzers (Stufe „auch andere“, nur mit seiner Freigabe am Kennel).
+     * null, wenn die Klasse keine Google-Anmeldung verlangt oder der Server das Schreiben nicht erlaubt. Eine Ablage
+     * macht den Lauf persoenlich (kein geteilter Ergebnis-Cache). Optional (core < 0.3.7).
+     */
+    ablage?(): Promise<IKennelAblage | null>;
     /** Hat in diesem Lauf ein Dog eine Nutzer-Verbindung bekommen? */
     readonly persoenlich: boolean;
+}
+
+/** Eine Datei-Freigabe, wie ein Base-Dog sie im Lauf sieht (0.3.7). Die Drive-ID gehoert in keine Ausgabe. */
+export interface LaufFreigabe {
+    readonly publicId: string;
+    readonly besitzerId: string;
+    readonly driveFileId: string;
+    readonly name: string;
+    readonly mimeType: string;
+    readonly groesse: number;
+    /** In Drive „Jeder mit dem Link“ — laedt ohne Verbindung. */
+    readonly oeffentlich: boolean;
+}
+
+/** Stufe des Schreibens an einer Verbindung (0.3.7): aus (Standard), nur eigene Laeufe, auch Besucher eigener Kennels. */
+export type SchreibStufe = 'aus' | 'nur_ich' | 'auch_andere';
+
+/** Die Ablage eines Kennel-Laufs (0.3.7). */
+export interface IKennelAblage {
+    /** In wessen Drive geschrieben wird: `nur_ich` = des Ausfuehrenden, `auch_andere` = des Kennel-Besitzers. */
+    readonly stufe: Exclude<SchreibStufe, 'aus'>;
+    /**
+     * Legt eine Datei im Kennel-Ordner an oder ueberschreibt die gleichnamige eigene Datei dort. Wirft mit `code`
+     * (`limit_erreicht`, `zu_gross`, `verbindung_fehlt`, …), wenn es nicht geht. Nie Loeschen, nie Freigeben.
+     */
+    lege(datei: {
+        name: string;
+        mimeType: string;
+        inhalt: Uint8Array | string;
+    }): Promise<{ name: string; groesse: number; ueberschrieben: boolean }>;
 }
 
 /**
