@@ -47,6 +47,10 @@ export {
     type VerbindungsAnfrageAnAnbieter,
     type ISchluesselAnbieter,
     type SchluesselAnfrageAnAnbieter,
+    type IFreigabenAnbieter,
+    type FreigabeAnfrageAnAnbieter,
+    type IAblageAnbieter,
+    type AblageAnfrageAnAnbieter,
 } from './baseDogLauf';
 
 // The watcher at the kennel gate (P4b) -- the marker the memory guard writes into a dog's error

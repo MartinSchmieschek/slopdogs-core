@@ -42,6 +42,9 @@ export {
     type SchluesselHerkunft,
     type IBaseDogLaufKontext,
     type ILaufKontextEmpfaenger,
+    type LaufFreigabe,
+    type SchreibStufe,
+    type IKennelAblage,
     isLaufKontextEmpfaenger,
     anmeldungenOf,
     verlangtVerbindung,
@@ -49,6 +52,55 @@ export {
     verlangteDomains,
     schluesselPlatzhalter,
 } from './anmeldung';
+
+// Ausgabetyp Datei (0.3.7): ein Dog liefert `{ art: 'datei', name, mimeType, inhalt }`; der Server liefert aus
+export {
+    DATEI_MAX_BYTES,
+    SANDBOX_DATEI_MAX_BYTES,
+    DATEI_FEHLER_STATUS,
+    DateiAusgabeFehler,
+    DateiErgebnis,
+    istDateiAusgabe,
+    istDateiAusgabeFehler,
+    ausgabeVon,
+    bereinigeDateiname,
+    bereinigeMimeType,
+    dateinameAusDisposition,
+    DATEINAME_MAX,
+    type DateiAusgabe,
+    type DateiAusgabeDeklaration,
+    type DateiEingabe,
+    type DateiHerkunft,
+    type DateiInhalt,
+    type DateiQuelle,
+    type DateiSicht,
+} from './dateiAusgabe';
+
+// Plugin-Schnittstelle (0.3.7): Werkzeuge, Routen, Kurzweg, System-Kennel und Ablage eines Dog-Pakets
+export {
+    DOG_PLUGIN_VERSION,
+    DOG_PLUGIN_NAME_RX,
+    DOG_PLUGIN_WERKZEUG_RX,
+    type IDogPlugin,
+    type IPluginHost,
+    type IPluginInstanz,
+    type IPluginFreigaben,
+    type PluginFreigabeZeile,
+    type PluginFreigabeDaten,
+    type PluginVerbindungsStatus,
+    type PluginVerbindungsFehler,
+    type PluginAnfrage,
+    type PluginAntwort,
+    type PluginRoute,
+    type PluginWerkzeug,
+    type PluginWerkzeugErgebnis,
+    type PluginKurzweg,
+    type PluginSystemKennel,
+    type PluginAblage,
+    type AblageDatei,
+    type AblageErgebnis,
+    type AblageZiel,
+} from './dogPlugin';
 
 // The far-sailing dog
 export { FetchBaseDog } from './platform/FetchBaseDog';
