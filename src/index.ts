@@ -28,7 +28,8 @@ export type { DogEnvVar } from './envVars';
 
 // Anmeldung als Baustein (0.3.4): was ein Base-Dog an seiner Klasse verlangt (`static anmeldung`), sein
 // Lauf-Kontext (wer fuehrt aus, Verbindungen) und die Verbindung, die nie ein Token herausgibt;
-// 0.3.6: der API-Schluessel im Lauf-Kontext (`schluessel(alias)`), der nie den Klartext herausgibt
+// 0.3.6: der API-Schluessel im Lauf-Kontext (`schluessel(alias)`), der nie den Klartext herausgibt;
+// 0.3.8: warum ein Lauf keine Verbindung oder Ablage bekommt (`verbindungsLuecke`, `ablageLuecke`)
 export {
     type Anmeldung,
     type AnmeldungsArt,
@@ -45,6 +46,10 @@ export {
     type LaufFreigabe,
     type SchreibStufe,
     type IKennelAblage,
+    type VerbindungsLuecke,
+    type VerbindungsLueckeGrund,
+    VERBINDUNGS_LUECKE_GRUENDE,
+    pruefeVerbindungsLuecke,
     isLaufKontextEmpfaenger,
     anmeldungenOf,
     verlangtVerbindung,
@@ -76,7 +81,7 @@ export {
     type DateiSicht,
 } from './dateiAusgabe';
 
-// Plugin-Schnittstelle (0.3.7): Werkzeuge, Routen, Kurzweg, System-Kennel und Ablage eines Dog-Pakets
+// Plugin-Schnittstelle (0.3.7): Werkzeuge, Routen, System-Kennel und Ablage eines Dog-Pakets (Kurzweg entfallen in 0.3.8)
 export {
     DOG_PLUGIN_VERSION,
     DOG_PLUGIN_NAME_RX,
@@ -94,6 +99,7 @@ export {
     type PluginRoute,
     type PluginWerkzeug,
     type PluginWerkzeugErgebnis,
+    type PluginDateiGrenzen,
     type PluginKurzweg,
     type PluginSystemKennel,
     type PluginAblage,

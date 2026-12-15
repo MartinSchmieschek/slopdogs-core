@@ -17,6 +17,7 @@ import type { ICacheHandler } from './cache/ICacheHandler';
 import type { ITileFeatureCache } from './cache/tiling/ITileFeatureCache';
 import {
     anmeldungenOf,
+    pruefeVerbindungsLuecke,
     verlangteDomains,
     verlangteRechte,
     verlangtVerbindung,
@@ -26,6 +27,7 @@ import {
     type LaufFreigabe,
     type IVerbindung,
     type VerbindungsArt,
+    type VerbindungsLuecke,
 } from './anmeldung';
 
 /** Was der Core beim Server anfragt (0.3.6): ein Schluessel unter diesem Alias, fuer diese Domains, fuer diesen Dog. */
@@ -70,6 +72,24 @@ export interface IVerbindungsAnbieter {
      * Nutzer-Namensraum).
      */
     freigegeben?(): boolean;
+    /**
+     * 0.3.8 (Teil 5): gibt der Server in diesem Lauf NUR die Kennel-Ordner-Verbindung her (keine volle)? Dann bekommen
+     * persoenliche Base-Dogs den eigenen Namensraum `ordner:<id>:` statt `nutzer:<id>:` — was ein Dog mit der vollen
+     * Verbindung abgelegt hat (etwa die ganze Drive-Liste), kommt so nie in einem Lauf an, der nur den Ordner lesen darf
+     * (gemischter Kennel). Fehlt die Methode: nein.
+     */
+    nurOrdner?(): boolean;
+    /**
+     * Warum es in diesem Lauf keine Verbindung gibt (0.3.8), oder null. Der Core fragt nur fuer Klassen, die die Art
+     * verlangen, und nur fuer angemeldete Ausfuehrende. Der Server entscheidet, was er nennt (nie Fremden, ob der
+     * Ausfuehrende verbunden ist). Fehlt die Methode, nennt der Core keinen Grund.
+     */
+    luecke?(anfrage: VerbindungsAnfrageAnAnbieter): Promise<VerbindungsLuecke | null>;
+    /**
+     * Teil 5 (0.3.8): die auf den Kennel-Ordner beschraenkte Lese-Verbindung (Drive des Kennel-Besitzers), oder null. Der
+     * Server entscheidet, wer sie bekommt, und prueft jeden Aufruf. Fehlt die Methode: keine.
+     */
+    kennelVerbindung?(anfrage: VerbindungsAnfrageAnAnbieter): Promise<IVerbindung | null>;
 }
 
 /** Was der Core beim Server anfragt (0.3.7): eine Freigabe fuer diesen Dog; `klasse` fuer die Paketpruefung. */
@@ -82,6 +102,19 @@ export interface FreigabeAnfrageAnAnbieter {
 /** Die Freigabe-Tabelle fuer GENAU einen Lauf (0.3.7), vom Server gebaut. */
 export interface IFreigabenAnbieter {
     freigabe(anfrage: FreigabeAnfrageAnAnbieter): Promise<LaufFreigabe | null>;
+    /**
+     * 0.3.8 (Teil 8): ein Dog liefert eine Drive-Datei ueber ihre ID aus (`/k/datei?link=`). Der Server schlaegt die ID in
+     * seiner Freigabe-Tabelle nach und zaehlt den Abruf dann gegen die Grenzen ihres Besitzers. Der Dog erfaehrt nichts
+     * (kein Rueckgabewert). Fehlt die Methode: nichts.
+     */
+    driveDatei?(anfrage: DriveDateiAnfrageAnAnbieter): Promise<void>;
+}
+
+/** Was der Core beim Server meldet (0.3.8): eine Drive-ID, die dieser Dog ausliefert; `klasse` fuer die Paketpruefung. */
+export interface DriveDateiAnfrageAnAnbieter {
+    readonly driveFileId: string;
+    readonly dog: string;
+    readonly klasse: unknown;
 }
 
 /** Was der Core beim Server anfragt (0.3.7): die Ablage fuer diesen Dog, mit den Rechten aus `static anmeldung`. */
@@ -97,6 +130,8 @@ export interface AblageAnfrageAnAnbieter {
  */
 export interface IAblageAnbieter {
     ablage(anfrage: AblageAnfrageAnAnbieter): Promise<IKennelAblage | null>;
+    /** Warum es keine Ablage gibt (0.3.8), oder null. Fehlt die Methode, nennt der Core keinen Grund. */
+    luecke?(anfrage: AblageAnfrageAnAnbieter): Promise<VerbindungsLuecke | null>;
 }
 
 /** Die Lauf-Optionen fuer Base-Dogs, vom Server je Lauf gesetzt. */
@@ -155,8 +190,11 @@ export class BaseDogLauf {
      * Fuellen fragen — dann kennt der Server alle Dogs des Laufs.
      */
     cacheNamensraum(): string {
-        const freigegeben = !!this.nutzerId && this.#optionen.verbindungen?.freigegeben?.() === true;
-        return freigegeben ? `nutzer:${encodeURIComponent(this.nutzerId!)}:` : 'anonym:';
+        if (!this.nutzerId) return 'anonym:';
+        const anbieter = this.#optionen.verbindungen;
+        if (anbieter?.freigegeben?.() === true) return `nutzer:${encodeURIComponent(this.nutzerId)}:`;
+        if (anbieter?.nurOrdner?.() === true) return `ordner:${encodeURIComponent(this.nutzerId)}:`;
+        return 'anonym:';
     }
 
     /** Ein persoenlicher Cache-Namensraum wurde benutzt: das Ergebnis haengt am Nutzer. */
@@ -204,6 +242,14 @@ export class BaseDogLauf {
     }
 
     /** Fuer BaseDogLaufKontext (0.3.7): eine Freigabe nachschlagen (der Server prueft das Paket der Klasse). */
+    /** Fuer BaseDogLaufKontext (0.3.8): eine ausgelieferte Drive-ID melden (der Server prueft das Paket der Klasse). */
+    async driveDateiFuer(dog: { readonly name: string }, driveFileId: string): Promise<void> {
+        if (typeof driveFileId !== 'string' || driveFileId.length === 0 || driveFileId.length > 200) return;
+        const anbieter = this.#optionen.freigaben;
+        if (!anbieter || typeof anbieter.driveDatei !== 'function') return;
+        await anbieter.driveDatei({ driveFileId, dog: dog.name, klasse: (dog as { constructor?: unknown }).constructor });
+    }
+
     async freigabeFuer(dog: { readonly name: string }, publicId: string): Promise<LaufFreigabe | null> {
         if (typeof publicId !== 'string' || publicId.length === 0 || publicId.length > 200) return null;
         const anbieter = this.#optionen.freigaben;
@@ -230,6 +276,56 @@ export class BaseDogLauf {
         return ablage;
     }
 
+    /**
+     * Fuer BaseDogLaufKontext (Teil 5, 0.3.8): die Kennel-Ordner-Verbindung. Nur fuer Klassen, die die Art verlangen, nur
+     * fuer angemeldete Ausfuehrende. Bekommt ein Dog sie, ist der Lauf persoenlich.
+     */
+    async kennelVerbindungFuer(dog: { readonly name: string }, art: VerbindungsArt): Promise<IVerbindung | null> {
+        if (!this.nutzerId || !verlangtVerbindung(dog, art)) return null;
+        const anbieter = this.#optionen.verbindungen;
+        if (!anbieter || typeof anbieter.kennelVerbindung !== 'function') return null;
+        const verbindung = await anbieter.kennelVerbindung({ art, rechte: verlangteRechte(dog, art), dog: dog.name });
+        if (!verbindung) return null;
+        this.markierePersoenlich(`kennelverbindung:${art}`);
+        return verbindung;
+    }
+
+    /**
+     * Fuer BaseDogLaufKontext (0.3.8): warum `verbindungFuer` null ist. Anonym nennt der Core selbst; sonst fragt er den
+     * Anbieter und prueft dessen Antwort (`pruefeVerbindungsLuecke`). Ein Grund ausser `anonym` haengt am Ausfuehrenden
+     * und macht den Lauf persoenlich — ein geteiltes Ergebnis truege sonst den Stand eines anderen Nutzers.
+     */
+    async verbindungsLueckeFuer(dog: { readonly name: string }, art: VerbindungsArt): Promise<VerbindungsLuecke | null> {
+        if (!verlangtVerbindung(dog, art)) return null;
+        if (!this.nutzerId) return Object.freeze({ grund: 'anonym' as const });
+        const anbieter = this.#optionen.verbindungen;
+        if (!anbieter) return this.persoenlicheLuecke({ grund: 'nicht_verfuegbar' }, art);
+        if (typeof anbieter.luecke !== 'function') return null;
+        const luecke = pruefeVerbindungsLuecke(await anbieter.luecke({ art, rechte: verlangteRechte(dog, art), dog: dog.name }));
+        return luecke ? this.persoenlicheLuecke(luecke, art) : null;
+    }
+
+    /** Fuer BaseDogLaufKontext (0.3.8): warum `ablageFuer` null ist (auch anonym fragt den Anbieter — Besucher-Ablage). */
+    async ablageLueckeFuer(dog: { readonly name: string }): Promise<VerbindungsLuecke | null> {
+        if (!verlangtVerbindung(dog, 'google')) return null;
+        const anbieter = this.#optionen.ablage;
+        if (!anbieter) return this.nutzerId ? this.persoenlicheLuecke({ grund: 'nicht_verfuegbar' }, 'google') : null;
+        if (typeof anbieter.luecke !== 'function') return null;
+        const luecke = pruefeVerbindungsLuecke(
+            await anbieter.luecke({
+                dog: dog.name,
+                klasse: (dog as { constructor?: unknown }).constructor,
+                rechte: verlangteRechte(dog, 'google'),
+            }),
+        );
+        return luecke ? this.persoenlicheLuecke(luecke, 'google') : null;
+    }
+
+    private persoenlicheLuecke(luecke: VerbindungsLuecke, art: VerbindungsArt): VerbindungsLuecke {
+        if (luecke.grund !== 'anonym') this.markierePersoenlich(`luecke:${art}`);
+        return Object.freeze({ ...luecke });
+    }
+
     private markierePersoenlich(grund: string): void {
         const neu = !this.gruende.has(grund);
         this.gruende.add(grund);
@@ -240,6 +336,7 @@ export class BaseDogLauf {
 /** Der Kontext eines Dogs: liest den Lauf, fragt je Art hoechstens einmal an. */
 class BaseDogLaufKontext implements IBaseDogLaufKontext {
     readonly #anfragen = new Map<VerbindungsArt, Promise<IVerbindung | null>>();
+    readonly #kennelAnfragen = new Map<VerbindungsArt, Promise<IVerbindung | null>>();
     readonly #schluesselAnfragen = new Map<string, Promise<ISchluessel | null>>();
     #ablage: Promise<IKennelAblage | null> | null = null;
     // Echt privat (#): der Dog haelt diesen Kontext und darf den Lauf dahinter nicht erreichen.
@@ -290,10 +387,34 @@ class BaseDogLaufKontext implements IBaseDogLaufKontext {
         return this.#lauf.freigabeFuer(this.#dog, publicId);
     }
 
+    driveDateiMelden(driveFileId: string): Promise<void> {
+        return this.#lauf.driveDateiFuer(this.#dog, driveFileId);
+    }
+
     /** Hoechstens eine Anfrage je Dog und Lauf. */
     ablage(): Promise<IKennelAblage | null> {
         if (!this.#ablage) this.#ablage = this.#lauf.ablageFuer(this.#dog);
         return this.#ablage;
+    }
+
+    /** Teil 5 (0.3.8): hoechstens eine Anfrage je Art und Dog. */
+    kennelVerbindung(art: VerbindungsArt): Promise<IVerbindung | null> {
+        let pending = this.#kennelAnfragen.get(art);
+        if (!pending) {
+            pending = this.#lauf.kennelVerbindungFuer(this.#dog, art);
+            this.#kennelAnfragen.set(art, pending);
+        }
+        return pending;
+    }
+
+    /** 0.3.8: warum `verbindung(art)` null ist. Fragt erst, wenn der Dog es wissen will — eine Verbindung braucht es nicht. */
+    verbindungsLuecke(art: VerbindungsArt): Promise<VerbindungsLuecke | null> {
+        return this.#lauf.verbindungsLueckeFuer(this.#dog, art);
+    }
+
+    /** 0.3.8: warum `ablage()` null ist. */
+    ablageLuecke(): Promise<VerbindungsLuecke | null> {
+        return this.#lauf.ablageLueckeFuer(this.#dog);
     }
 
     /** Der Kontext gehoert in keine Ausgabe. */
@@ -304,13 +425,14 @@ class BaseDogLaufKontext implements IBaseDogLaufKontext {
 
 /**
  * Der Cache eines persoenlichen Base-Dogs: jeder Schluessel bekommt den Namensraum des Laufs vorne dran
- * (`BaseDogLauf.cacheNamensraum`: `nutzer:<id>:` nur mit Freigabe, sonst `anonym:`). So kann ein Eintrag, den ein
+ * (`BaseDogLauf.cacheNamensraum`: `nutzer:<id>:` nur mit Freigabe, `ordner:<id>:` mit nur der Kennel-Ordner-Freigabe,
+ * sonst `anonym:`). So kann ein Eintrag, den ein
  * Dog mit der Verbindung von A gefuellt hat, nie bei B ankommen — und auch nicht bei A in einem fremden Kennel ohne
  * Freigabe. Jeder Zugriff auf einen Nutzer-Namensraum ruft `beiZugriff` (der Lauf wird persoenlich). Der
  * Tile-Feature-Cache ist ein geteilter Pool ohne Schluessel — den bekommt ein persoenlicher Dog nicht.
  */
 export function nutzerCacheHandler(inner: ICacheHandler, scope: string, beiZugriff: () => void = () => undefined): ICacheHandler {
-    const persoenlich = scope.startsWith('nutzer:');
+    const persoenlich = scope.startsWith('nutzer:') || scope.startsWith('ordner:');
     const k = (key: string): string => {
         if (persoenlich) beiZugriff();
         return scope + key;

@@ -2,7 +2,8 @@
  * ~~~ A PACK THAT BRINGS ITS OWN TOOLS ~~~
  *
  * Plugin-Schnittstelle (0.3.7, Teil 7): ein Base-Dog-Paket bringt ausser seinen Dogs auch MCP-Werkzeuge, REST-Routen,
- * einen Kurzweg (`/f/<id>`), einen System-Kennel und eine Ablage fuer Kennel-Laeufe mit. Es haengt als `static plugin`
+ * einen System-Kennel und eine Ablage fuer Kennel-Laeufe mit. Den Kurzweg (0.3.7) gibt es seit 0.3.8 nicht mehr: ein
+ * Server haengt keine Pfade ausserhalb von `/api/<name>` und `/k/` mehr ein, auch wenn ein aelteres Paket ihn liefert. Es haengt als `static plugin`
  * an einer Base-Dog-Klasse — der Server registriert ein Plugin nur, wenn diese Klasse in den Base-Dogs der geladenen
  * Config steht und aus einem npm-Paket kommt. Ohne den Dog in der Config gibt es nichts davon.
  *
@@ -109,6 +110,23 @@ export interface IPluginHost {
     readonly fetch: typeof fetch;
     log(stufe: 'info' | 'warn', text: string): void;
     now(): number;
+    /**
+     * Die Grenzen, die ein Nutzer fuer Dateien in seinem Konto eingestellt hat (0.3.8) — z. B. die groesste Datei, die in
+     * sein Drive hochgeladen werden darf. Hoechstens die Grenze des Servers. Optional: fehlt die Methode (aelterer
+     * Server), gilt die Grenze des Pakets.
+     */
+    dateiGrenzen?(nutzerId: string): Promise<PluginDateiGrenzen>;
+    /**
+     * Teil 5 (0.3.8): ist dieser Nutzer Besitzer des Kennels (Lineage-ID)? Fuer das Ablegen in den Kennel-Ordner — nur der
+     * Besitzer legt dort ab. Optional: fehlt die Methode, gibt es kein Ablegen in Kennel-Ordner.
+     */
+    istKennelBesitzer?(nutzerId: string, kennelId: string): Promise<boolean>;
+}
+
+/** Die Datei-Grenzen eines Nutzers (0.3.8). */
+export interface PluginDateiGrenzen {
+    /** Groesste Datei in Bytes, die in sein Drive geschrieben (und von dort ausgeliefert) wird. */
+    readonly maxDateiBytes: number;
 }
 
 /** Eine Anfrage an eine Plugin-Route. */
@@ -154,7 +172,10 @@ export interface PluginWerkzeug {
     behandle(args: Readonly<Record<string, unknown>>, aufrufer: { readonly nutzerId: string | null }): Promise<PluginWerkzeugErgebnis>;
 }
 
-/** Kurzweg `/<praefix>/<id>`: der Server leitet mit 308 auf `ziel(id)` (einen Pfad unter `/k/`) um, sonst 404. */
+/**
+ * @deprecated Seit 0.3.8 ohne Wirkung: Der Server montiert keine Kurzwege mehr (`/f/` entfaellt). Bleibt nur als Typ,
+ * damit 0.3.x keine Export-Flaeche verliert; wird mit dem naechsten Major-Sprung entfernt.
+ */
 export interface PluginKurzweg {
     readonly praefix: string;
     readonly idMuster: RegExp;
@@ -208,7 +229,6 @@ export interface PluginAblage {
 export interface IPluginInstanz {
     readonly werkzeuge?: readonly PluginWerkzeug[];
     readonly routen?: readonly PluginRoute[];
-    readonly kurzweg?: PluginKurzweg;
     readonly systemKennel?: PluginSystemKennel;
     readonly ablage?: PluginAblage;
     /** Nach dem Start (z. B. Heilung von Altbestand); Fehler werden nur protokolliert. */

@@ -49,6 +49,7 @@ export {
     type SchluesselAnfrageAnAnbieter,
     type IFreigabenAnbieter,
     type FreigabeAnfrageAnAnbieter,
+    type DriveDateiAnfrageAnAnbieter,
     type IAblageAnbieter,
     type AblageAnfrageAnAnbieter,
 } from './baseDogLauf';
