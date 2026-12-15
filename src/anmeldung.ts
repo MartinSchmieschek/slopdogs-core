@@ -156,14 +156,90 @@ export interface IBaseDogLaufKontext {
      */
     freigabe?(publicId: string): Promise<LaufFreigabe | null>;
     /**
+     * 0.3.8 (Teil 8): diese Drive-Datei wird ausgeliefert (`/k/datei?link=`). Der Server zaehlt den Abruf gegen die
+     * Grenzen des Besitzers, wenn sie in seiner Freigabe-Tabelle steht. Nur fuer Klassen aus einem Plugin-Paket; der Dog
+     * erfaehrt nichts. Vor dem Laden rufen. Optional (core < 0.3.8).
+     */
+    driveDateiMelden?(driveFileId: string): Promise<void>;
+    /**
      * Die Ablage dieses Kennels (0.3.7, Teil 7.9): Schreiben in den Unterordner `SlopDogs/<kennel>` im Drive — des
      * Ausfuehrenden (Stufe „nur ich“) oder des Besitzers (Stufe „auch andere“, nur mit seiner Freigabe am Kennel).
      * null, wenn die Klasse keine Google-Anmeldung verlangt oder der Server das Schreiben nicht erlaubt. Eine Ablage
      * macht den Lauf persoenlich (kein geteilter Ergebnis-Cache). Optional (core < 0.3.7).
      */
     ablage?(): Promise<IKennelAblage | null>;
+    /**
+     * Warum `verbindung(art)` in diesem Lauf null ist (0.3.8) — damit ein Dog den richtigen Weg zeigt (verbinden, neu
+     * verbinden, Kennel bestaetigen) statt immer „Mit Google verbinden“. null, wenn der Server keinen Grund nennt (aelterer
+     * Server) oder es keine Luecke gibt. Der Server nennt nur, was der Ausfuehrende wissen darf: in einem fremden Kennel
+     * oder mit fremden Dogs nie, ob er verbunden ist. Optional (core < 0.3.8).
+     */
+    verbindungsLuecke?(art: VerbindungsArt): Promise<VerbindungsLuecke | null>;
+    /**
+     * Teil 5 (0.3.8): eine Lese-Verbindung, die der Server auf den Ordner dieses Kennels im Drive des Kennel-Besitzers
+     * beschraenkt (Liste nur dieses Ordners, Metadaten und Inhalt nur von Dateien darin, nur GET/HEAD). Der Server gibt
+     * sie dem Besitzer und den Editoren eines bestaetigten Kennels, auch wenn `verbindung(art)` null ist (gemischter
+     * Kennel). Wie die Anfragen aussehen muessen, legen Server und Paket fest. Macht den Lauf persoenlich. Optional.
+     */
+    kennelVerbindung?(art: VerbindungsArt): Promise<IVerbindung | null>;
+    /** Wie `verbindungsLuecke`, fuer `ablage()` (0.3.8). Optional (core < 0.3.8). */
+    ablageLuecke?(): Promise<VerbindungsLuecke | null>;
     /** Hat in diesem Lauf ein Dog eine Nutzer-Verbindung bekommen? */
     readonly persoenlich: boolean;
+}
+
+/**
+ * Warum ein Lauf keine Verbindung (oder Ablage) bekommt (0.3.8):
+ *   - `anonym`: niemand angemeldet.
+ *   - `nicht_verbunden`: der Ausfuehrende hat keine Verbindung dieser Art.
+ *   - `verbindung_ungueltig`: abgelaufen oder widerrufen — neu verbinden.
+ *   - `rechte_fehlen`: verbunden, aber ohne ein verlangtes Recht — neu verbinden.
+ *   - `nicht_bestaetigt`: Kennel oder eigene Dogs sind (noch) nicht als eigene bestaetigt; `bestaetigenPfad` zeigt wohin.
+ *   - `fremde_dogs`: der Kennel enthaelt Dogs, die nicht aus der eigenen Hand des Ausfuehrenden stammen.
+ *   - `fremder_kennel`: der Kennel gehoert jemand anderem (oder niemandem).
+ *   - `schreiben_aus`: nur Ablage — Schreiben ist an der eigenen Verbindung aus.
+ *   - `nicht_verfuegbar`: der Server bietet diese Art gerade nicht an.
+ */
+export type VerbindungsLueckeGrund =
+    | 'anonym'
+    | 'nicht_verbunden'
+    | 'verbindung_ungueltig'
+    | 'rechte_fehlen'
+    | 'nicht_bestaetigt'
+    | 'fremde_dogs'
+    | 'fremder_kennel'
+    | 'schreiben_aus'
+    | 'nicht_verfuegbar';
+
+export const VERBINDUNGS_LUECKE_GRUENDE: readonly VerbindungsLueckeGrund[] = Object.freeze([
+    'anonym',
+    'nicht_verbunden',
+    'verbindung_ungueltig',
+    'rechte_fehlen',
+    'nicht_bestaetigt',
+    'fremde_dogs',
+    'fremder_kennel',
+    'schreiben_aus',
+    'nicht_verfuegbar',
+]);
+
+/** Ein Grund samt Weg (0.3.8). `bestaetigenPfad` nur bei `nicht_bestaetigt`: ein Pfad der UI (relativ, beginnt mit `/`). */
+export interface VerbindungsLuecke {
+    readonly grund: VerbindungsLueckeGrund;
+    readonly bestaetigenPfad?: string;
+}
+
+const LUECKE_PFAD_RX = /^\/[A-Za-z0-9._~/-]{0,200}$/;
+
+/** Prueft eine Luecke vom Server: nur bekannte Gruende, ein Pfad nur in sauberer Form und nur bei `nicht_bestaetigt`. */
+export function pruefeVerbindungsLuecke(raw: unknown): VerbindungsLuecke | null {
+    const grund = (raw as { grund?: unknown } | null)?.grund;
+    if (typeof grund !== 'string' || !VERBINDUNGS_LUECKE_GRUENDE.includes(grund as VerbindungsLueckeGrund)) return null;
+    const pfad = (raw as { bestaetigenPfad?: unknown }).bestaetigenPfad;
+    const mitPfad = grund === 'nicht_bestaetigt' && typeof pfad === 'string' && LUECKE_PFAD_RX.test(pfad) && !pfad.includes('//');
+    return Object.freeze(
+        mitPfad ? { grund: grund as VerbindungsLueckeGrund, bestaetigenPfad: pfad } : { grund: grund as VerbindungsLueckeGrund },
+    );
 }
 
 /** Eine Datei-Freigabe, wie ein Base-Dog sie im Lauf sieht (0.3.7). Die Drive-ID gehoert in keine Ausgabe. */

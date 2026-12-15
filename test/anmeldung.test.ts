@@ -18,6 +18,9 @@ import {
     type IHuntingDog,
     type ITileFeatureCache,
     type IVerbindung,
+    type VerbindungsLuecke,
+    VERBINDUNGS_LUECKE_GRUENDE,
+    pruefeVerbindungsLuecke,
 } from '@martinschmieschek/slopdogs-core';
 import {
     KennelRun,
@@ -273,6 +276,27 @@ test('Ohne Freigabe (fremder Kennel): A sieht seinen eigenen Nutzer-Cache nicht,
     assert.deepEqual(cache.keys, ['nutzer:nutzer-a:liste', 'anonym:liste']);
 });
 
+test('Nur Kennel-Ordner-Freigabe (0.3.8): eigener Namensraum ordner:, getrennt von nutzer:, Lauf persoenlich', async () => {
+    const cache = new MerkCache();
+    const voll: Gesehen = {};
+    const runVoll = kennelRun('DriveTestDog', driveDog(voll), cache, 'nutzer-a');
+    runVoll.setBaseDogLaufOptionen({ verbindungen: new FakeAnbieter(true, true) });
+    await runVoll.run();
+    const ordner: Gesehen = {};
+    const anbieter = Object.assign(new FakeAnbieter(true, false), { nurOrdner: () => true });
+    const runOrdner = kennelRun('DriveTestDog', driveDog(ordner), cache, 'nutzer-a');
+    runOrdner.setBaseDogLaufOptionen({ verbindungen: anbieter });
+    await runOrdner.run();
+    assert.deepEqual(cache.keys, ['nutzer:nutzer-a:liste', 'ordner:nutzer-a:liste']);
+    assert.ok(runOrdner.persoenlicheNutzungen.includes('cache:nutzer'), 'ordner: macht den Lauf persoenlich');
+    // Anonym bleibt anonym, auch wenn der Anbieter nurOrdner meldet.
+    const anonym: Gesehen = {};
+    const runAnonym = kennelRun('DriveTestDog', driveDog(anonym), cache, null);
+    runAnonym.setBaseDogLaufOptionen({ verbindungen: anbieter });
+    await runAnonym.run();
+    assert.equal(cache.keys.at(-1), 'anonym:liste');
+});
+
 test('Anbieter ohne Verbindung: null, nur der Nutzer-Cache macht den Lauf persoenlich', async () => {
     const gesehen: Gesehen = {};
     const run = kennelRun('DriveTestDog', driveDog(gesehen), new MerkCache(), 'nutzer-a');
@@ -508,4 +532,180 @@ test('Schluessel: der Kontext gibt den Lauf nicht heraus — kein Weg an der anm
     assert.deepEqual(Object.keys(kontext), []);
     for (const feld of ['lauf', 'dog', 'optionen', 'anfragen', 'schluesselAnfragen']) assert.equal(kontext[feld], undefined);
     assert.deepEqual(schluessel.anfragen, []);
+});
+
+// ------------------------------------------------------------------ 0.3.8: warum keine Verbindung (verbindungsLuecke)
+
+/** Ein Drive-Dog, der nach der Luecke fragt, wenn er keine Verbindung bekommt. */
+function lueckenDog(gesehen: Gesehen & { luecke?: unknown; ablageLuecke?: unknown }): DogClass {
+    return class LueckenDog extends Dog<string> {
+        static readonly anmeldung = [{ art: 'google', rechte: ['drive.file'], wozu: 'Dateien' }] as const;
+        private kontext?: IBaseDogLaufKontext;
+        get name() {
+            return 'LueckenDog';
+        }
+        get required() {
+            return [] as DogClass[];
+        }
+        get optional() {
+            return [] as DogClass[];
+        }
+        setLaufKontext(kontext: IBaseDogLaufKontext) {
+            this.kontext = kontext;
+            gesehen.kontext = kontext;
+        }
+        protected yieldCollectorFactory = async () => {
+            gesehen.verbindung = await this.kontext!.verbindung('google');
+            if (!gesehen.verbindung) gesehen.luecke = await this.kontext!.verbindungsLuecke?.('google');
+            gesehen.ablageLuecke = await this.kontext!.ablageLuecke?.();
+            return 'x';
+        };
+    };
+}
+
+class LueckenAnbieter extends FakeAnbieter {
+    readonly lueckenAnfragen: VerbindungsAnfrageAnAnbieter[] = [];
+    constructor(private readonly antwort: unknown) {
+        super(false, false);
+    }
+    async luecke(anfrage: VerbindungsAnfrageAnAnbieter): Promise<VerbindungsLuecke | null> {
+        this.lueckenAnfragen.push(anfrage);
+        return this.antwort as VerbindungsLuecke | null;
+    }
+}
+
+test('verbindungsLuecke: der Grund des Servers kommt beim Dog an, mit Bestaetigen-Pfad; der Lauf wird persoenlich', async () => {
+    const gesehen: Gesehen & { luecke?: unknown } = {};
+    const anbieter = new LueckenAnbieter({ grund: 'nicht_bestaetigt', bestaetigenPfad: '/kennels/abc/edit' });
+    const run = kennelRun('LueckenDog', lueckenDog(gesehen), new MerkCache(), 'nutzer-a');
+    run.setBaseDogLaufOptionen({ verbindungen: anbieter });
+    await run.run();
+    assert.equal(gesehen.verbindung, null);
+    assert.deepEqual(gesehen.luecke, { grund: 'nicht_bestaetigt', bestaetigenPfad: '/kennels/abc/edit' });
+    assert.deepEqual(anbieter.lueckenAnfragen, [{ art: 'google', rechte: ['drive.file'], dog: 'LueckenDog' }]);
+    assert.deepEqual(run.persoenlicheNutzungen, ['luecke:google']);
+});
+
+test('verbindungsLuecke: anonym ohne Anbieter-Frage; unbekannter Grund und fremder Pfad fallen weg', async () => {
+    const anonym: Gesehen & { luecke?: unknown } = {};
+    const a = new LueckenAnbieter({ grund: 'nicht_verbunden' });
+    const runA = kennelRun('LueckenDog', lueckenDog(anonym), new MerkCache(), null);
+    runA.setBaseDogLaufOptionen({ verbindungen: a });
+    await runA.run();
+    assert.deepEqual(anonym.luecke, { grund: 'anonym' });
+    assert.equal(a.lueckenAnfragen.length, 0);
+    assert.deepEqual(runA.persoenlicheNutzungen, []);
+
+    const unbekannt: Gesehen & { luecke?: unknown } = {};
+    const runU = kennelRun('LueckenDog', lueckenDog(unbekannt), new MerkCache(), 'nutzer-a');
+    runU.setBaseDogLaufOptionen({ verbindungen: new LueckenAnbieter({ grund: 'besitzer_ist_verbunden' }) });
+    await runU.run();
+    assert.equal(unbekannt.luecke, null);
+
+    const pfad: Gesehen & { luecke?: unknown } = {};
+    const runP = kennelRun('LueckenDog', lueckenDog(pfad), new MerkCache(), 'nutzer-a');
+    runP.setBaseDogLaufOptionen({
+        verbindungen: new LueckenAnbieter({ grund: 'fremde_dogs', bestaetigenPfad: '/kennels/abc/edit' }),
+    });
+    await runP.run();
+    // Ein Pfad nur bei nicht_bestaetigt; bei anderen Gruenden faellt er weg.
+    assert.deepEqual(pfad.luecke, { grund: 'fremde_dogs' });
+
+    const boese: Gesehen & { luecke?: unknown } = {};
+    const runB = kennelRun('LueckenDog', lueckenDog(boese), new MerkCache(), 'nutzer-a');
+    runB.setBaseDogLaufOptionen({
+        verbindungen: new LueckenAnbieter({ grund: 'nicht_bestaetigt', bestaetigenPfad: '//evil.example/x' }),
+    });
+    await runB.run();
+    assert.deepEqual(boese.luecke, { grund: 'nicht_bestaetigt' });
+});
+
+test('verbindungsLuecke: alter Anbieter ohne luecke() → null; ohne Anbieter → nicht_verfuegbar', async () => {
+    const alt: Gesehen & { luecke?: unknown } = {};
+    const runAlt = kennelRun('LueckenDog', lueckenDog(alt), new MerkCache(), 'nutzer-a');
+    runAlt.setBaseDogLaufOptionen({ verbindungen: new FakeAnbieter(false) });
+    await runAlt.run();
+    assert.equal(alt.luecke, null);
+
+    const ohne: Gesehen & { luecke?: unknown; ablageLuecke?: unknown } = {};
+    const runOhne = kennelRun('LueckenDog', lueckenDog(ohne), new MerkCache(), 'nutzer-a');
+    await runOhne.run();
+    assert.deepEqual(ohne.luecke, { grund: 'nicht_verfuegbar' });
+    assert.deepEqual(ohne.ablageLuecke, { grund: 'nicht_verfuegbar' });
+});
+
+test('ablageLuecke: der Grund des Ablage-Anbieters kommt an; ein alter Ablage-Anbieter ohne luecke() → null', async () => {
+    const gesehen: Gesehen & { ablageLuecke?: unknown } = {};
+    const run = kennelRun('LueckenDog', lueckenDog(gesehen), new MerkCache(), 'nutzer-a');
+    run.setBaseDogLaufOptionen({
+        ablage: { ablage: async () => null, luecke: async () => ({ grund: 'schreiben_aus' }) },
+    });
+    await run.run();
+    assert.deepEqual(gesehen.ablageLuecke, { grund: 'schreiben_aus' });
+
+    const alt: Gesehen & { ablageLuecke?: unknown } = {};
+    const runAlt = kennelRun('LueckenDog', lueckenDog(alt), new MerkCache(), 'nutzer-a');
+    runAlt.setBaseDogLaufOptionen({ ablage: { ablage: async () => null } });
+    await runAlt.run();
+    assert.equal(alt.ablageLuecke, null);
+});
+
+test('pruefeVerbindungsLuecke: nur bekannte Gruende, eingefroren', () => {
+    assert.equal(pruefeVerbindungsLuecke(null), null);
+    assert.equal(pruefeVerbindungsLuecke({ grund: 7 }), null);
+    const l = pruefeVerbindungsLuecke({ grund: 'verbindung_ungueltig', extra: 'x' });
+    assert.deepEqual(l, { grund: 'verbindung_ungueltig' });
+    assert.ok(Object.isFrozen(l));
+    for (const g of VERBINDUNGS_LUECKE_GRUENDE) assert.equal(pruefeVerbindungsLuecke({ grund: g })?.grund, g);
+});
+
+// ------------------------------------------------------------------ Teil 5 (0.3.8): Kennel-Ordner-Verbindung
+
+test('kennelVerbindung: nur fuer Angemeldete und Klassen mit Google-Anmeldung, einmal je Lauf, macht persoenlich', async () => {
+    const anfragen: VerbindungsAnfrageAnAnbieter[] = [];
+    const anbieter: IVerbindungsAnbieter = {
+        verbindung: async () => null,
+        freigegeben: () => false,
+        kennelVerbindung: async (a) => {
+            anfragen.push(a);
+            return { art: 'google', fetch: async () => new Response('ordner') };
+        },
+    };
+    let erhalten: IVerbindung | null = null;
+    let zweite: IVerbindung | null = null;
+    class OrdnerDog extends Dog<string> {
+        static readonly anmeldung = [{ art: 'google', rechte: ['drive.file'], wozu: 'Kennel-Ordner' }] as const;
+        private kontext?: IBaseDogLaufKontext;
+        get name() {
+            return 'OrdnerDog';
+        }
+        get required() {
+            return [] as DogClass[];
+        }
+        get optional() {
+            return [] as DogClass[];
+        }
+        setLaufKontext(k: IBaseDogLaufKontext) {
+            this.kontext = k;
+        }
+        protected yieldCollectorFactory = async () => {
+            erhalten = (await this.kontext!.kennelVerbindung?.('google')) ?? null;
+            zweite = (await this.kontext!.kennelVerbindung?.('google')) ?? null;
+            return 'x';
+        };
+    }
+    const run = kennelRun('OrdnerDog', OrdnerDog, new MerkCache(), 'editor-e');
+    run.setBaseDogLaufOptionen({ verbindungen: anbieter });
+    await run.run();
+    assert.ok(erhalten);
+    assert.equal(erhalten, zweite);
+    assert.deepEqual(anfragen, [{ art: 'google', rechte: ['drive.file'], dog: 'OrdnerDog' }]);
+    assert.deepEqual(run.persoenlicheNutzungen, ['kennelverbindung:google']);
+
+    erhalten = null;
+    const anonym = kennelRun('OrdnerDog', OrdnerDog, new MerkCache(), null);
+    anonym.setBaseDogLaufOptionen({ verbindungen: anbieter });
+    await anonym.run();
+    assert.equal(erhalten, null);
+    assert.equal(anfragen.length, 1);
 });

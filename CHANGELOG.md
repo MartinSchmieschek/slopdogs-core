@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.8
+
+### Added
+- Cache namespace for kennel-folder-only runs: `IVerbindungsAnbieter.nurOrdner?()` — when the server grants only the kennel-folder connection (no full one), personal base dogs cache under `ordner:<id>:` instead of `nutzer:<id>:`, so what a dog cached with the full connection never reaches a run that may only read the folder. `ordner:` is personal like `nutzer:`.
+- `kontext.driveDateiMelden(driveFileId)` and `IFreigabenAnbieter.driveDatei?`: a dog serving a Drive file by its ID (`/k/datei?link=`) reports it before loading; the server looks it up in its share table and counts the download against that owner's limits. The dog learns nothing; IDs over 200 characters are dropped.
+- Why a run gets no connection: `kontext.verbindungsLuecke(art)` and `kontext.ablageLuecke()` return a `VerbindungsLuecke` (`grund`, and for `nicht_bestaetigt` a UI path `bestaetigenPfad`) or `null`. Reasons (`VerbindungsLueckeGrund`): `anonym`, `nicht_verbunden`, `verbindung_ungueltig`, `rechte_fehlen`, `nicht_bestaetigt`, `fremde_dogs`, `fremder_kennel`, `schreiben_aus`, `nicht_verfuegbar`. A dog can now offer the right step (connect, reconnect, confirm the kennel) instead of always "connect with Google". The core answers `anonym` itself and asks the server's provider (`IVerbindungsAnbieter.luecke?`, `IAblageAnbieter.luecke?`) for the rest; `pruefeVerbindungsLuecke` drops unknown reasons and any path that is not a clean relative UI path. Any reason other than `anonym` makes the run personal (`luecke:<art>`), because it depends on the runner.
+- Kennel folder (part 5): `kontext.kennelVerbindung(art)` returns a read-only connection the server restricts to the folder of this kennel in the kennel owner's Drive (list only that folder; metadata and content only of files in it; GET/HEAD only), or `null`. The core asks the provider (`IVerbindungsAnbieter.kennelVerbindung?`) only for classes that declare the kind and only for signed-in runners; who gets it (owner and editors of a confirmed kennel, also in mixed kennels) and every check of every call is the server's. Getting it makes the run personal (`kennelverbindung:<art>`). `IPluginHost.istKennelBesitzer?(nutzerId, kennelId)` lets a plugin store files into a kennel folder only for the kennel's owner.
+- `IPluginHost.dateiGrenzen?(nutzerId)` returns `PluginDateiGrenzen` (`maxDateiBytes`): the largest file a user allows in their Drive, at most the server's limit. Plugins apply it to uploads; without the method the package limit applies.
+
+### Removed
+- The plugin short path (`PluginKurzweg`, `IPluginInstanz.kurzweg`). Its only use was `/f/<id>`, which no longer exists; files are served under `/k/<kennel>` only. A server on 0.3.8 mounts nothing outside `/api/<name>` and `/k/`, even if an older package still returns `kurzweg`.
+
+### Unchanged
+- All new context and provider methods are optional: dogs that never ask, contexts from older cores and older servers (no `luecke`) work as before (`verbindungsLuecke` then answers `null`).
+
 ## 0.3.7
 
 ### Added

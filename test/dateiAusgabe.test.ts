@@ -282,6 +282,7 @@ test('ausgabeVon: geprueft und eingefroren; ohne oder falsche Form null', () => 
 test('Lauf-Kontext: rohParameter, freigabe mit Klasse, ablage nur mit Google-Anmeldung und persoenlich', async () => {
     const gesehen: { k?: IBaseDogLaufKontext } = {};
     const freigabeAnfragen: FreigabeAnfrageAnAnbieter[] = [];
+    const driveAnfragen: Array<{ driveFileId: string; dog: string; klasse: unknown }> = [];
     const ablageAnfragen: AblageAnfrageAnAnbieter[] = [];
     const ablage: IKennelAblage = { stufe: 'nur_ich', lege: async () => ({ name: 'x', groesse: 1, ueberschrieben: false }) };
     class AblageDog extends Dog<unknown> {
@@ -302,6 +303,8 @@ test('Lauf-Kontext: rohParameter, freigabe mit Klasse, ablage nur mit Google-Anm
             roh: gesehen.k!.rohParameter!('datei'),
             fehlt: gesehen.k!.rohParameter!('nichts'),
             frei: await gesehen.k!.freigabe!('AbCdEfGhIjKlMnOpQrStUv'),
+            gemeldet: await gesehen.k!.driveDateiMelden!('drive-id-1'),
+            zuLang: await gesehen.k!.driveDateiMelden!('x'.repeat(201)),
             ablage: (await gesehen.k!.ablage!()) === ablage,
             zweimal: (await gesehen.k!.ablage!()) === ablage,
         });
@@ -338,6 +341,9 @@ test('Lauf-Kontext: rohParameter, freigabe mit Klasse, ablage nur mit Google-Anm
                 freigabeAnfragen.push(a);
                 return null;
             },
+            driveDatei: async (a) => {
+                driveAnfragen.push(a);
+            },
         },
         ablage: {
             ablage: async (a) => {
@@ -352,9 +358,16 @@ test('Lauf-Kontext: rohParameter, freigabe mit Klasse, ablage nur mit Google-Anm
         roh: 'AbCdEfGhIjKlMnOpQrStUv',
         fehlt: null,
         frei: null,
+        gemeldet: undefined,
+        zuLang: undefined,
         ablage: true,
         zweimal: true,
     });
+    // 0.3.8: die gemeldete Drive-ID mit Klasse (fuer die Paketpruefung des Servers); zu lange IDs gar nicht.
+    assert.deepEqual(
+        driveAnfragen.map((a) => [a.driveFileId, a.dog, a.klasse === AblageDog]),
+        [['drive-id-1', 'AblageDog', true]],
+    );
     assert.deepEqual(season.exhausted.find((d) => d.name === 'OhneAnmeldung')!.collected, { ablage: null });
     assert.equal(freigabeAnfragen.length, 1);
     assert.equal(freigabeAnfragen[0].klasse, AblageDog);
