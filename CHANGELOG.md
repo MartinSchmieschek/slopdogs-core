@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.9
+
+### Added
+- Plugin host, all optional: `IPluginHost.speicher?(nutzerId)` and `speicherGlobal?()` return an `IPluginSpeicher` (`get`, `set`, `delete` → `true` for exactly one caller, `liste(praefix, grenze?)`, `leere()`), a JSON area that belongs to the plugin alone (the server keeps it out of reach of dog code). Keys match `PLUGIN_SPEICHER_SCHLUESSEL_RX`, values up to `PLUGIN_SPEICHER_WERT_MAX` (64 KB), lists up to `PLUGIN_SPEICHER_LISTE_MAX` (500).
+- `IPluginHost.schluessel?(nutzerId, alias?)`: the plaintext of a user's own key, only for an `apiKey` alias the plugin's package declares, only server-side, never a visitor key.
+- `PluginRoute.nurSitzung` (with `anmeldung: 'pflicht'`): only the browser session or local mode, no bearer or personal token (the server answers 403). For routes that grant lasting access or spend on the user's behalf.
+- `PluginAnfrage.quelle`: the source of a request as the server determines it (client address behind the trusted proxies, IPv6 grouped), only as a key for throttles. Missing on older servers.
+- `PluginAntwort.seite` (`PluginSeite`: `art` html, javascript or css, `inhalt`): a plugin route can serve a page. The server sets the type and a strict CSP; the plugin cannot.
+- Catalog fields on `ApiKeyAnmeldung`: `titel`, `beschreibung`, `hinweis`, `bezugUrl` (https only, where to get the key) and `einrichtenPfad` (a setup page under `/api/`). Invalid fields are dropped, the entry stays.
+- `kontext.eigenerLauf()` returns `null` when the run belongs to the runner (own kennel, own dogs, confirmed), otherwise a `VerbindungsLuecke` (`anonym`, `fremder_kennel`, `fremde_dogs`, `nicht_bestaetigt`, `nicht_verfuegbar`). The same rule as Drive, for dogs that act in the runner's name without a Google connection (for example a messenger). Asking makes the run personal (`eigenerlauf`). New run option `eigenerLauf`.
+- `SchluesselAnfrageAnAnbieter.klasse`: the server learns which class asks for a key, so it can keep a plugin's alias to that package.
+
+### Unchanged
+- Everything new is optional; plugins, dogs and servers on 0.3.8 work as before.
+
 ## 0.3.8
 
 ### Added

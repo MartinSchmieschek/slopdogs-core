@@ -106,6 +106,11 @@ export {
     type AblageDatei,
     type AblageErgebnis,
     type AblageZiel,
+    type IPluginSpeicher,
+    type PluginSeite,
+    PLUGIN_SPEICHER_SCHLUESSEL_RX,
+    PLUGIN_SPEICHER_WERT_MAX,
+    PLUGIN_SPEICHER_LISTE_MAX,
 } from './dogPlugin';
 
 // The far-sailing dog

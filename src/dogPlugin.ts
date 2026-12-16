@@ -93,6 +93,32 @@ export interface PluginVerbindungsFehler extends Error {
     readonly status?: number;
 }
 
+/**
+ * Ein Speicher, der nur einem Plugin gehoert (0.3.9): JSON-Werte unter festen Schluesseln, serverseitig in der Ablage des
+ * Servers unter `user:<id>:plugin:<name>:` (`speicher(nutzerId)`) bzw. `plugin:<name>:` (`speicherGlobal()`). Dog-Code
+ * (`jsonStore`) erreicht diese Schluessel nie. Kein Lesen-Aendern-Schreiben als Einheit: wer gleichzeitig schreibt, legt je
+ * Eintrag einen eigenen Schluessel an. Klartext: Zugangswerte gehoeren nicht hierher, sondern in den Key-Store.
+ */
+export interface IPluginSpeicher {
+    /** Der Wert oder `undefined`. */
+    get(schluessel: string): Promise<unknown>;
+    /** Wirft bei ungueltigem Schluessel oder einem Wert ueber `PLUGIN_SPEICHER_WERT_MAX` Bytes (JSON). */
+    set(schluessel: string, wert: unknown): Promise<void>;
+    /** true, wenn es den Schluessel gab — von gleichzeitigen Aufrufen bekommt genau einer true (Einmal-Codes). */
+    delete(schluessel: string): Promise<boolean>;
+    /** Schluessel mit diesem Praefix, aufsteigend sortiert, hoechstens `grenze` (Standard und Hoechstwert `PLUGIN_SPEICHER_LISTE_MAX`). */
+    liste(praefix: string, grenze?: number): Promise<string[]>;
+    /** Loescht alles in diesem Speicher; liefert die Anzahl. */
+    leere(): Promise<number>;
+}
+
+/** Ein Schluessel im Plugin-Speicher (0.3.9). */
+export const PLUGIN_SPEICHER_SCHLUESSEL_RX = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,199}$/;
+/** Groesster Wert im Plugin-Speicher in Bytes (JSON, 0.3.9). */
+export const PLUGIN_SPEICHER_WERT_MAX = 64 * 1024;
+/** Hoechstens so viele Schluessel liefert `liste` (0.3.9). */
+export const PLUGIN_SPEICHER_LISTE_MAX = 500;
+
 /** Was der Server einem Plugin gibt. */
 export interface IPluginHost {
     /** `https://host` (ohne `/`), wie fuer Links nach aussen. */
@@ -121,6 +147,21 @@ export interface IPluginHost {
      * Besitzer legt dort ab. Optional: fehlt die Methode, gibt es kein Ablegen in Kennel-Ordner.
      */
     istKennelBesitzer?(nutzerId: string, kennelId: string): Promise<boolean>;
+    /**
+     * 0.3.9: der eigene Speicher dieses Plugins fuer einen Nutzer (`user:<id>:plugin:<name>:`). Wirft fuer eine ungueltige
+     * Nutzer-ID. Optional: fehlt die Methode (aelterer Server), hat das Plugin keinen Speicher.
+     */
+    speicher?(nutzerId: string): IPluginSpeicher;
+    /** 0.3.9: der Speicher dieses Plugins ohne Nutzer (`plugin:<name>:`), z. B. fuer Zuordnungen wie hookId → Nutzer. */
+    speicherGlobal?(): IPluginSpeicher;
+    /**
+     * 0.3.9: der Klartext des eigenen Schluessels dieses Nutzers unter einem Alias, den ein Base-Dog aus dem Paket dieses
+     * Plugins in `static anmeldung` deklariert (ohne `alias`: der einzige solche Alias) — nur serverseitig, nur fuer
+     * Routen und Werkzeuge des Plugins. Nie ein Schluessel eines anderen Nutzers, nie ein Besucher-Schluessel. null, wenn
+     * es keinen gibt, der Key-Store aus ist oder der Alias nicht diesem Plugin gehoert. Der Wert gehoert in keine Antwort,
+     * kein Log und keinen Speicher. Optional (aelterer Server).
+     */
+    schluessel?(nutzerId: string, alias?: string): Promise<string | null>;
 }
 
 /** Die Datei-Grenzen eines Nutzers (0.3.8). */
@@ -141,12 +182,29 @@ export interface PluginAnfrage {
     readonly roh: AsyncIterable<Uint8Array> | null;
     kopf(name: string): string | undefined;
     readonly signal: AbortSignal;
+    /**
+     * 0.3.9: die Quelle der Anfrage, wie der Server sie bestimmt (Client-Adresse hinter den vertrauten Proxys, IPv6
+     * zusammengefasst) — nur als Schluessel fuer Drosseln, nie anzeigen oder speichern. Fehlt bei aelteren Servern.
+     */
+    readonly quelle?: string;
 }
 
 export interface PluginAntwort {
     readonly status: number;
     readonly json: unknown;
     readonly kopf?: Readonly<Record<string, string>>;
+    /**
+     * 0.3.9: statt JSON eine Seite oder ein Skript des Plugins (z. B. eine Einrichtungsseite). Typ und eine strenge CSP setzt
+     * der Server (nur eigene Skripte, Styles und Verbindungen vom selben Origin; keine fremden Inhalte, kein Einbetten);
+     * `json` wird dann nicht gesendet. Inline-Skripte laufen unter dieser CSP nicht — Skripte kommen ueber eine eigene Route.
+     */
+    readonly seite?: PluginSeite;
+}
+
+/** Eine Seite oder ein Skript eines Plugins (0.3.9), hoechstens 256 KB. */
+export interface PluginSeite {
+    readonly art: 'html' | 'javascript' | 'css';
+    readonly inhalt: string;
 }
 
 export interface PluginRoute {
@@ -157,6 +215,11 @@ export interface PluginRoute {
     readonly anmeldung: 'pflicht' | 'frei';
     /** Rohkoerper statt JSON (Upload); der Server parst ihn nicht und leert ihn, wenn die Antwort vorher kommt. */
     readonly roh?: boolean;
+    /**
+     * 0.3.9, nur mit `pflicht`: nur die Browser-Sitzung (oder der lokale Modus), kein Bearer- oder Personal-Token — fuer Routen,
+     * die dauerhaften Zugang schaffen (Chat binden) oder auf Kosten des Nutzers praegen (Kurzzeit-Tokens). Sonst 403.
+     */
+    readonly nurSitzung?: boolean;
     behandle(anfrage: PluginAnfrage): Promise<PluginAntwort>;
 }
 
