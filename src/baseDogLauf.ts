@@ -37,6 +37,11 @@ export interface SchluesselAnfrageAnAnbieter {
     readonly domains: readonly string[];
     /** Der Name des Base-Dogs (fuer Log und Fehlermeldung). */
     readonly dog: string;
+    /**
+     * 0.3.9: die Klasse des Dogs — fuer die Paketpruefung des Servers: einen Alias, den ein Plugin-Paket deklariert, bekommt
+     * nur eine Klasse aus diesem Paket.
+     */
+    readonly klasse?: unknown;
 }
 
 /**
@@ -151,6 +156,12 @@ export interface BaseDogLaufOptionen {
      * Der Server legt ein solches Ergebnis dann nicht im geteilten Ergebnis-Cache ab.
      */
     beiPersoenlich?: (grund: string) => void;
+    /**
+     * 0.3.9: die Regel des Laufs fuer `kontext.eigenerLauf()` — null, wenn der Lauf als eigener des Ausfuehrenden gilt
+     * (Kennel in seiner Hand, bestaetigt, keine fremden Dogs), sonst der Grund. Erst nach dem Fuellen gefragt. Fehlt sie,
+     * antwortet der Kontext angemeldeten Laeufen `nicht_verfuegbar`.
+     */
+    eigenerLauf?: () => unknown;
 }
 
 /** Hat dieser Base-Dog eine Nutzer-Verbindung angemeldet? Dann ist sein Ergebnis und sein Cache persoenlich. */
@@ -230,7 +241,7 @@ export class BaseDogLauf {
         if (domains.length === 0) return null;
         const anbieter = this.#optionen.schluessel;
         if (!anbieter) return null;
-        return anbieter.schluessel({ alias, domains, dog: dog.name });
+        return anbieter.schluessel({ alias, domains, dog: dog.name, klasse: (dog as { constructor?: unknown }).constructor });
     }
 
     /** Fuer BaseDogLaufKontext (0.3.7): der rohe Query-Wert. */
@@ -321,6 +332,29 @@ export class BaseDogLauf {
         return luecke ? this.persoenlicheLuecke(luecke, 'google') : null;
     }
 
+    /**
+     * Fuer BaseDogLaufKontext (0.3.9): gilt der Lauf als eigener des Ausfuehrenden? Anonym nennt der Core selbst; ohne
+     * Regel des Servers `nicht_verfuegbar`. Nur die Gruende, die die Regel kennt (fremder_kennel, fremde_dogs,
+     * nicht_bestaetigt), samt sauberem Pfad; alles andere gilt als `nicht_verfuegbar` — nie als Erlaubnis.
+     */
+    eigenerLaufLuecke(): VerbindungsLuecke | null {
+        if (!this.nutzerId) return Object.freeze({ grund: 'anonym' as const });
+        const regel = this.#optionen.eigenerLauf;
+        let roh: unknown;
+        try {
+            roh = typeof regel === 'function' ? regel() : { grund: 'nicht_verfuegbar' };
+        } catch {
+            roh = { grund: 'nicht_verfuegbar' };
+        }
+        // Die Antwort haengt am Ausfuehrenden — auch ein Ja: der Lauf ist persoenlich.
+        this.markierePersoenlich('eigenerlauf');
+        if (roh === null) return null;
+        const geprueft = pruefeVerbindungsLuecke(roh);
+        const luecke =
+            geprueft && EIGENER_LAUF_GRUENDE.has(geprueft.grund) ? geprueft : Object.freeze({ grund: 'nicht_verfuegbar' as const });
+        return Object.freeze({ ...luecke });
+    }
+
     private persoenlicheLuecke(luecke: VerbindungsLuecke, art: VerbindungsArt): VerbindungsLuecke {
         if (luecke.grund !== 'anonym') this.markierePersoenlich(`luecke:${art}`);
         return Object.freeze({ ...luecke });
@@ -332,6 +366,9 @@ export class BaseDogLauf {
         if (neu) this.#optionen.beiPersoenlich?.(grund);
     }
 }
+
+/** Die Gruende, die `eigenerLauf()` vom Server annimmt (0.3.9). */
+const EIGENER_LAUF_GRUENDE: ReadonlySet<string> = new Set(['fremder_kennel', 'fremde_dogs', 'nicht_bestaetigt', 'nicht_verfuegbar']);
 
 /** Der Kontext eines Dogs: liest den Lauf, fragt je Art hoechstens einmal an. */
 class BaseDogLaufKontext implements IBaseDogLaufKontext {
@@ -415,6 +452,11 @@ class BaseDogLaufKontext implements IBaseDogLaufKontext {
     /** 0.3.8: warum `ablage()` null ist. */
     ablageLuecke(): Promise<VerbindungsLuecke | null> {
         return this.#lauf.ablageLueckeFuer(this.#dog);
+    }
+
+    /** 0.3.9: gilt der Lauf als eigener des Ausfuehrenden? null = ja, sonst der Grund. */
+    eigenerLauf(): Promise<VerbindungsLuecke | null> {
+        return Promise.resolve(this.#lauf.eigenerLaufLuecke());
     }
 
     /** Der Kontext gehoert in keine Ausgabe. */

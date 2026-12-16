@@ -468,7 +468,11 @@ test('Schluessel: Klasse verlangt den Alias — Anbieter mit Alias, Domains und 
     run.setBaseDogLaufOptionen({ verbindungen, schluessel, beiPersoenlich: (g) => persoenlich.push(g) });
     const season = await run.run();
     assert.equal(season.exhausted.find((d) => d.name === 'WindyTestDog')?.collected, 'mit');
-    assert.deepEqual(schluessel.anfragen, [{ alias: 'windy', domains: ['*.windy.com', 'api.windy.com'], dog: 'WindyTestDog' }]);
+    // 0.3.9: dazu die Klasse (Paketpruefung im Server) — hier ohne sie verglichen.
+    assert.deepEqual(
+        schluessel.anfragen.map((a) => ({ alias: a.alias, domains: a.domains, dog: a.dog })),
+        [{ alias: 'windy', domains: ['*.windy.com', 'api.windy.com'], dog: 'WindyTestDog' }],
+    );
     assert.equal(gesehen.schluessel, gesehen.zweiter, 'je Alias eine Anfrage, dasselbe Objekt');
     assert.equal(gesehen.fremd, null, 'ein nicht verlangter Alias gibt null, ohne den Anbieter zu fragen');
     // Ein Schluessel macht nichts persoenlich: Cache ohne Namensraum, Tile-Cache wie bisher, keine Verbindung gefragt.

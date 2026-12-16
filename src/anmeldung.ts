@@ -49,6 +49,22 @@ export interface ApiKeyAnmeldung {
     readonly domains: readonly string[];
     /** Ein Satz fuer den Nutzer: wofuer der Dog den Schluessel braucht. */
     readonly wozu: string;
+    /**
+     * 0.3.9: Titel des Eintrags in der Key-Liste der Kontoseite (z. B. „Telegram-Bot“), hoechstens 80 Zeichen. Ohne Titel
+     * zeigt die Seite den Alias.
+     */
+    readonly titel?: string;
+    /** 0.3.9: was der Schluessel ist und was der Dienst damit tut, hoechstens 500 Zeichen. */
+    readonly beschreibung?: string;
+    /** 0.3.9: ein Hinweis zu Bedingungen des Anbieters (Tarif, Region), hoechstens 300 Zeichen. */
+    readonly hinweis?: string;
+    /** 0.3.9: wo man den Schluessel bekommt — nur `https:`, ohne Zugangsdaten, hoechstens 300 Zeichen. */
+    readonly bezugUrl?: string;
+    /**
+     * 0.3.9: die Einrichtungsseite eines Plugins zu diesem Schluessel, relativ unter `/api/<plugin>/…` (z. B.
+     * `/api/telegram/einrichten`). Andere Pfade fallen weg.
+     */
+    readonly einrichtenPfad?: string;
 }
 
 /** Eine Anforderung an der Klasse: `static anmeldung: readonly Anmeldung[]`. */
@@ -184,6 +200,15 @@ export interface IBaseDogLaufKontext {
     kennelVerbindung?(art: VerbindungsArt): Promise<IVerbindung | null>;
     /** Wie `verbindungsLuecke`, fuer `ablage()` (0.3.8). Optional (core < 0.3.8). */
     ablageLuecke?(): Promise<VerbindungsLuecke | null>;
+    /**
+     * 0.3.9: Gilt dieser Lauf als eigener Lauf des Ausfuehrenden — angemeldet, der Kennel in seiner Hand, Kennel und eigene
+     * Dogs von ihm bestaetigt, keine Dogs aus fremder Hand? Dieselbe Regel wie fuer Google-Verbindungen, aber ohne Art: fuer
+     * Base-Dogs, die mit einem Plugin im Namen des Ausfuehrenden handeln (senden, Eingaenge lesen). null = ja; sonst der
+     * Grund (`anonym`, `fremder_kennel`, `fremde_dogs`, `nicht_bestaetigt`, `nicht_verfuegbar`, wenn der Server keine
+     * Auskunft gibt). Ein Grund ausser `anonym` macht den Lauf persoenlich. Optional (core < 0.3.9): fehlt die Methode,
+     * soll der Dog wie bei `nicht_verfuegbar` nichts tun.
+     */
+    eigenerLauf?(): Promise<VerbindungsLuecke | null>;
     /** Hat in diesem Lauf ein Dog eine Nutzer-Verbindung bekommen? */
     readonly persoenlich: boolean;
 }
@@ -292,6 +317,12 @@ const ALIAS_RX = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 /** Ein Hostname (optional `*.`), mindestens zwei Labels, nie eine IP: das letzte Label ist nicht rein numerisch. */
 const DOMAIN_RX = /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const WOZU_MAX = 500;
+const TITEL_MAX = 80;
+const BESCHREIBUNG_MAX = 500;
+const HINWEIS_MAX = 300;
+const BEZUG_URL_MAX = 300;
+/** Einrichtungsseite eines Plugins: `/api/<plugin>` und Segmente wie in Plugin-Routen (ohne Parameter). */
+const EINRICHTEN_PFAD_RX = /^\/api\/[a-z][a-z0-9]{1,31}(?:\/[a-z0-9][a-z0-9-]{0,63}){0,4}$/;
 
 /**
  * Die Anforderungen einer Dog-Klasse (oder einer Instanz: dann die ihrer Klasse), geprueft und eingefroren.
@@ -373,9 +404,45 @@ function pruefeAnmeldung(entry: unknown): Pruefung {
         const domains = stringList(e.domains, DOMAIN_RX, (s) => s.trim().toLowerCase());
         if ('ungueltig' in domains) return { grund: `apiKey ${alias}: Domain ${domains.ungueltig} ungueltig` };
         if (domains.werte.length === 0) return { grund: `apiKey ${alias} ohne Domains` };
-        return { anmeldung: Object.freeze({ art: 'apiKey', alias, domains: Object.freeze(domains.werte), wozu }) };
+        return {
+            anmeldung: Object.freeze({ art: 'apiKey', alias, domains: Object.freeze(domains.werte), wozu, ...katalogFelder(e) }),
+        };
     }
     return { grund: `Art ${JSON.stringify(e.art)} unbekannt` };
+}
+
+/**
+ * Die Felder fuer den Eintrag auf der Kontoseite (0.3.9). Texte werden gekuerzt; ein Link, der kein sauberes `https:` ist,
+ * und ein Pfad ausserhalb von `/api/<plugin>/…` fallen weg — der Eintrag bleibt.
+ */
+function katalogFelder(
+    e: Record<string, unknown>,
+): Partial<Pick<ApiKeyAnmeldung, 'titel' | 'beschreibung' | 'hinweis' | 'bezugUrl' | 'einrichtenPfad'>> {
+    const out: { titel?: string; beschreibung?: string; hinweis?: string; bezugUrl?: string; einrichtenPfad?: string } = {};
+    const text = (wert: unknown, max: number): string => (typeof wert === 'string' ? wert.trim().slice(0, max) : '');
+    const titel = text(e.titel, TITEL_MAX);
+    if (titel) out.titel = titel;
+    const beschreibung = text(e.beschreibung, BESCHREIBUNG_MAX);
+    if (beschreibung) out.beschreibung = beschreibung;
+    const hinweis = text(e.hinweis, HINWEIS_MAX);
+    if (hinweis) out.hinweis = hinweis;
+    const bezugUrl = sichereHttpsUrl(e.bezugUrl);
+    if (bezugUrl) out.bezugUrl = bezugUrl;
+    if (typeof e.einrichtenPfad === 'string' && EINRICHTEN_PFAD_RX.test(e.einrichtenPfad)) out.einrichtenPfad = e.einrichtenPfad;
+    return out;
+}
+
+/** Eine `https:`-Adresse ohne Zugangsdaten und ohne Steuerzeichen, oder null. */
+function sichereHttpsUrl(raw: unknown): string | null {
+    if (typeof raw !== 'string' || raw.length === 0 || raw.length > BEZUG_URL_MAX || /[\s\u0000-\u001f\u007f]/.test(raw)) return null;
+    let url: URL;
+    try {
+        url = new URL(raw);
+    } catch {
+        return null;
+    }
+    if (url.protocol !== 'https:' || url.username || url.password || !url.hostname) return null;
+    return url.toString();
 }
 
 /**
