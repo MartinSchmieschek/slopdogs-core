@@ -23,6 +23,8 @@
  * Diese Datei gehoert zum Vertrag (Haupteinstieg): nur Typen und reine Funktionen, keine Node-Builtins.
  */
 
+import type { IProjektLauf, ProjektFehler } from './projekte';
+
 /** Die Arten, die ein Base-Dog verlangen kann. */
 export type AnmeldungsArt = 'google' | 'apiKey';
 
@@ -209,6 +211,13 @@ export interface IBaseDogLaufKontext {
      * soll der Dog wie bei `nicht_verfuegbar` nichts tun.
      */
     eigenerLauf?(): Promise<VerbindungsLuecke | null>;
+    /**
+     * 0.3.10: das Projekt dieses Laufs — nur ueber die Bindung des laufenden Kennels (oder die Melder-Option), vom Server
+     * gebaut. null, wenn die Klasse keines bekommt oder es keines gibt. Macht den Lauf persoenlich. Optional (core < 0.3.10).
+     */
+    projekt?(): Promise<IProjektLauf | null>;
+    /** 0.3.10: warum `projekt()` null ist (`kein_projekt`, `bindung_tot`, ...), oder null. Optional (core < 0.3.10). */
+    projektLuecke?(): Promise<{ fehler: ProjektFehler; grund?: string } | null>;
     /** Hat in diesem Lauf ein Dog eine Nutzer-Verbindung bekommen? */
     readonly persoenlich: boolean;
 }

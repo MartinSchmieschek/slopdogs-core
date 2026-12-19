@@ -15,6 +15,7 @@
  */
 
 import type { IVerbindung, VerbindungsArt } from './anmeldung';
+import type { IPluginProjekte } from './projekte';
 
 /** Version der Schnittstelle; der Server nimmt nur Plugins mit genau dieser Version. */
 export const DOG_PLUGIN_VERSION = 1;
@@ -162,6 +163,12 @@ export interface IPluginHost {
      * kein Log und keinen Speicher. Optional (aelterer Server).
      */
     schluessel?(nutzerId: string, alias?: string): Promise<string | null>;
+    /**
+     * 0.3.10: die Projekt-Verwaltung (anlegen, einstellen, binden, loeschen) — nur das Plugin `projekt` bekommt sie, nie ein
+     * anderes. Verwaltung, keine Inhalte: Knoten und Ereignisse liest und schreibt nur ein Kennel-Lauf. Optional (aelterer
+     * Server).
+     */
+    readonly projekte?: IPluginProjekte;
 }
 
 /** Die Datei-Grenzen eines Nutzers (0.3.8). */

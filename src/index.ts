@@ -58,6 +58,28 @@ export {
     schluesselPlatzhalter,
 } from './anmeldung';
 
+// Projekt-Vertrag (0.3.10): Typen und Konstanten fuer Projekte (Bindungen, Rollen, Einstellung, Lauf, Verwaltung)
+export {
+    PROJEKT_OPS,
+    PROJEKT_EREIGNIS_ARTEN,
+    PROJEKT_LAUSCHER_FILTER,
+    PROJEKT_EINSTELLUNG_STANDARD,
+    type ProjektWeg,
+    type ProjektRolle,
+    type ProjektBindungsArt,
+    type ProjektFehler,
+    type ProjektLaufErgebnis,
+    type IProjektLauf,
+    type ProjektAnfrageAnAnbieter,
+    type IProjektLaufAnbieter,
+    type ProjektVerwaltungsErgebnis,
+    type IPluginProjekte,
+    type ProjektListenEintrag,
+    type ProjektEinstellung,
+    type ProjektBindungSicht,
+    type ProjektSicht,
+} from './projekte';
+
 // Ausgabetyp Datei (0.3.7): ein Dog liefert `{ art: 'datei', name, mimeType, inhalt }`; der Server liefert aus
 export {
     DATEI_MAX_BYTES,
