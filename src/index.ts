@@ -77,6 +77,7 @@ export {
     type ProjektListenEintrag,
     type ProjektEinstellung,
     type ProjektBindungSicht,
+    type ProjektLauscherZustand,
     type ProjektSicht,
 } from './projekte';
 

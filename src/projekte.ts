@@ -15,6 +15,7 @@ export type ProjektWeg = 'mcp' | 'bearer' | 'sitzung' | 'anonym' | 'shell' | 'la
 export type ProjektRolle = 'besitzer' | 'editor' | 'leser' | 'anonym';
 
 /** Wie ein Kennel ans Projekt gebunden ist. */
+/** `gemini` ist ein Alt-Name und wirkt wie `voll` (die Herkunft eines Aufrufs ist kein Kriterium fuer Rechte). */
 export type ProjektBindungsArt = 'voll' | 'lesen' | 'eingang' | 'gemini' | 'lauscher';
 
 /** Die festen Fehler eines Projekt-Aufrufs. */
@@ -112,6 +113,7 @@ export interface ProjektListenEintrag {
     readonly titel: string;
     readonly rolle: ProjektRolle;
     readonly bindungen: number;
+    /** Bindungen, deren Kennel fehlt oder unter derselben ID neu angelegt wurde (aus den Tabellen, ohne Kennel-Lauf). */
     readonly tot: number;
 }
 
@@ -120,7 +122,6 @@ export interface ProjektEinstellung {
     readonly einwerfen: 'anonym' | 'leser' | 'editor' | 'besitzer';
     readonly schreiben: 'leser' | 'editor' | 'besitzer';
     readonly freigeben: 'editor' | 'besitzer';
-    readonly freigebenGemini: boolean;
     readonly worker: 'leser' | 'editor' | 'besitzer';
     readonly abnahme: 'editor' | 'besitzer';
     readonly binden: 'editor' | 'besitzer';
@@ -133,7 +134,6 @@ export const PROJEKT_EINSTELLUNG_STANDARD: ProjektEinstellung = Object.freeze({
     einwerfen: 'leser',
     schreiben: 'editor',
     freigeben: 'besitzer',
-    freigebenGemini: false,
     worker: 'besitzer',
     abnahme: 'besitzer',
     binden: 'editor',
@@ -152,6 +152,21 @@ export interface ProjektBindungSicht {
     /** false auch bei `grund: 'unbekannt'` (Kennel gerade nicht lesbar) — dann ist der Zustand offen, nicht tot. */
     readonly lebt: boolean;
     readonly grund: 'kennel_fehlt' | 'neu_angelegt' | 'binder_ohne_recht' | 'unbekannt' | null;
+    /** Nur bei Art `lauscher`: laeuft er, oder warum ruht er; Merker der Zustellung. */
+    readonly lauscher?: ProjektLauscherZustand | null;
+}
+
+/** Zustand eines Lauschers, wie die Kontoseite ihn zeigt (ms seit Epoche). */
+export interface ProjektLauscherZustand {
+    readonly laeuft: boolean;
+    /** Warum er ruht (z. B. editoren, nicht_bestaetigt, fremde_dogs, binder_nicht_besitzer, gesperrt); null wenn er laeuft. */
+    readonly grund: string | null;
+    /** Bis zu diesem Ereignis ist zugestellt. */
+    readonly gemeldetBis: number;
+    /** Nach Fehlschlaegen: vor diesem Zeitpunkt kein neuer Versuch. */
+    readonly sperreBis: number | null;
+    readonly fehlerFolge: number;
+    readonly letzterLauf: number | null;
 }
 
 /** Die Sicht eines Nutzers auf ein Projekt (Verwaltung, keine Inhalte). */

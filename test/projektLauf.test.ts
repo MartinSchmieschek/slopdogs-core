@@ -82,7 +82,6 @@ test('Konstanten: Standard-Einstellung, Ops, Ereignis-Arten und Lauscher-Filter 
         einwerfen: 'leser',
         schreiben: 'editor',
         freigeben: 'besitzer',
-        freigebenGemini: false,
         worker: 'besitzer',
         abnahme: 'besitzer',
         binden: 'editor',

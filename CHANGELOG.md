@@ -6,6 +6,8 @@
 - Project contract (`src/projekte.ts`, types and constants only): `ProjektWeg`, `ProjektRolle`, `ProjektBindungsArt`, `ProjektFehler`, `IProjektLauf`, `ProjektLaufErgebnis`, `IProjektLaufAnbieter`, the management interface `IPluginProjekte` with its view types, and the constants `PROJEKT_OPS`, `PROJEKT_EREIGNIS_ARTEN`, `PROJEKT_LAUSCHER_FILTER`, `PROJEKT_EINSTELLUNG_STANDARD` (all frozen).
 - New run option `projekt` (`IProjektLaufAnbieter`): the server builds the project of a run through the binding of the running kennel. `kontext.projekt()` (asked at most once per dog and run) returns it or `null`; `kontext.projektLuecke()` says why there is none. A project, or a gap for a signed-in runner, makes the run personal (`projekt`).
 - `IPluginHost.projekte?`: project management (create, settings, bind, delete) for the plugin `projekt` only; no contents.
+- `ProjektBindungSicht.lauscher?` (`ProjektLauscherZustand`): whether a listener runs or why it rests, with its delivery markers.
+- Who acted (agent, page, person) is not a criterion for rights; the setting `freigebenGemini` is gone, and the binding kind `gemini` is an old name that acts like `voll`.
 - `ProjektBindungSicht.grund` may be `unbekannt` (with `lebt: false`): the kennel could not be read, the binding's state is open, not dead.
 
 ## 0.3.9
