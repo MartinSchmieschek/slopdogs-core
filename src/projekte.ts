@@ -149,8 +149,9 @@ export interface ProjektBindungSicht {
     readonly arten: readonly string[] | null;
     readonly gebundenVon: string;
     readonly gebundenAls: string;
+    /** false auch bei `grund: 'unbekannt'` (Kennel gerade nicht lesbar) — dann ist der Zustand offen, nicht tot. */
     readonly lebt: boolean;
-    readonly grund: 'kennel_fehlt' | 'neu_angelegt' | 'binder_ohne_recht' | null;
+    readonly grund: 'kennel_fehlt' | 'neu_angelegt' | 'binder_ohne_recht' | 'unbekannt' | null;
 }
 
 /** Die Sicht eines Nutzers auf ein Projekt (Verwaltung, keine Inhalte). */
