@@ -181,8 +181,7 @@ export interface ProjektSicht {
 
 /** Verwaltung fuer das Plugin `projekt` (nur dieses Plugin bekommt sie, `IPluginHost.projekte`). */
 export type ProjektVerwaltungsErgebnis<T> =
-    | { readonly ok: true; readonly daten: T }
-    | { readonly ok: false; readonly fehler: ProjektFehler | 'zu_viele'; readonly text: string };
+    { readonly ok: true; readonly daten: T } | { readonly ok: false; readonly fehler: ProjektFehler | 'zu_viele'; readonly text: string };
 
 export interface IPluginProjekte {
     liste(nutzerId: string): Promise<ProjektVerwaltungsErgebnis<readonly ProjektListenEintrag[]>>;
