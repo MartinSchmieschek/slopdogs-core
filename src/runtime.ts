@@ -54,6 +54,29 @@ export {
     type AblageAnfrageAnAnbieter,
 } from './baseDogLauf';
 
+// Projekt-Vertrag (0.3.10)
+export {
+    PROJEKT_OPS,
+    PROJEKT_EREIGNIS_ARTEN,
+    PROJEKT_LAUSCHER_FILTER,
+    PROJEKT_EINSTELLUNG_STANDARD,
+    type ProjektWeg,
+    type ProjektRolle,
+    type ProjektBindungsArt,
+    type ProjektFehler,
+    type ProjektLaufErgebnis,
+    type IProjektLauf,
+    type ProjektAnfrageAnAnbieter,
+    type IProjektLaufAnbieter,
+    type ProjektVerwaltungsErgebnis,
+    type IPluginProjekte,
+    type ProjektListenEintrag,
+    type ProjektEinstellung,
+    type ProjektBindungSicht,
+    type ProjektLauscherZustand,
+    type ProjektSicht,
+} from './projekte';
+
 // The watcher at the kennel gate (P4b) -- the marker the memory guard writes into a dog's error
 export { DOG_MEMPRESSURE_MARKER } from './core/entities/IDogRunObserver';
 

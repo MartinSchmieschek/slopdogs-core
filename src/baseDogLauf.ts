@@ -29,6 +29,7 @@ import {
     type VerbindungsArt,
     type VerbindungsLuecke,
 } from './anmeldung';
+import type { IProjektLauf, IProjektLaufAnbieter, ProjektAnfrageAnAnbieter, ProjektFehler } from './projekte';
 
 /** Was der Core beim Server anfragt (0.3.6): ein Schluessel unter diesem Alias, fuer diese Domains, fuer diesen Dog. */
 export interface SchluesselAnfrageAnAnbieter {
@@ -151,6 +152,8 @@ export interface BaseDogLaufOptionen {
     freigaben?: IFreigabenAnbieter | null;
     /** Ablage fuer diesen Lauf (0.3.7). Fehlt er, bekommt jeder Dog `ablage() === null`. */
     ablage?: IAblageAnbieter | null;
+    /** Projekt fuer diesen Lauf (0.3.10). Fehlt er (oder ist null), bekommt jeder Dog `projekt() === null`. */
+    projekt?: IProjektLaufAnbieter | null;
     /**
      * Gerufen, sobald ein Dog eine Nutzer-Verbindung bekommen hat — mit dem Grund (`verbindung:google`).
      * Der Server legt ein solches Ergebnis dann nicht im geteilten Ergebnis-Cache ab.
@@ -355,6 +358,34 @@ export class BaseDogLauf {
         return Object.freeze({ ...luecke });
     }
 
+    /**
+     * Fuer BaseDogLaufKontext (0.3.10): das Projekt dieses Laufs anfragen. Welche Klassen eines bekommen und welcher
+     * Kennel gebunden ist, entscheidet der Server. Ein Projekt haengt am Ausfuehrenden (Rolle, Bindung): der Lauf ist
+     * persoenlich, sonst kaeme ein geteiltes Ergebnis zurueck.
+     */
+    async projektFuer(dog: { readonly name: string }): Promise<IProjektLauf | null> {
+        const anbieter = this.#optionen.projekt;
+        if (!anbieter) return null;
+        const projekt = await anbieter.projekt(this.projektAnfrage(dog));
+        if (!projekt) return null;
+        this.markierePersoenlich('projekt');
+        return projekt;
+    }
+
+    /** Fuer BaseDogLaufKontext (0.3.10): warum `projektFuer` null ist. Bei angemeldetem Ausfuehrenden macht die Luecke den Lauf persoenlich. */
+    async projektLueckeFuer(dog: { readonly name: string }): Promise<{ fehler: ProjektFehler; grund?: string } | null> {
+        const anbieter = this.#optionen.projekt;
+        if (!anbieter || typeof anbieter.luecke !== 'function') return null;
+        const luecke = await anbieter.luecke(this.projektAnfrage(dog));
+        if (!luecke) return null;
+        if (this.nutzerId) this.markierePersoenlich('projekt:luecke');
+        return Object.freeze({ ...luecke });
+    }
+
+    private projektAnfrage(dog: { readonly name: string }): ProjektAnfrageAnAnbieter {
+        return { dog: dog.name, klasse: (dog as { constructor?: unknown }).constructor };
+    }
+
     private persoenlicheLuecke(luecke: VerbindungsLuecke, art: VerbindungsArt): VerbindungsLuecke {
         if (luecke.grund !== 'anonym') this.markierePersoenlich(`luecke:${art}`);
         return Object.freeze({ ...luecke });
@@ -376,6 +407,7 @@ class BaseDogLaufKontext implements IBaseDogLaufKontext {
     readonly #kennelAnfragen = new Map<VerbindungsArt, Promise<IVerbindung | null>>();
     readonly #schluesselAnfragen = new Map<string, Promise<ISchluessel | null>>();
     #ablage: Promise<IKennelAblage | null> | null = null;
+    #projekt: Promise<IProjektLauf | null> | null = null;
     // Echt privat (#): der Dog haelt diesen Kontext und darf den Lauf dahinter nicht erreichen.
     readonly #lauf: BaseDogLauf;
     readonly #dog: { readonly name: string };
@@ -432,6 +464,17 @@ class BaseDogLaufKontext implements IBaseDogLaufKontext {
     ablage(): Promise<IKennelAblage | null> {
         if (!this.#ablage) this.#ablage = this.#lauf.ablageFuer(this.#dog);
         return this.#ablage;
+    }
+
+    /** 0.3.10: hoechstens eine Anfrage je Dog und Lauf. */
+    projekt(): Promise<IProjektLauf | null> {
+        if (!this.#projekt) this.#projekt = this.#lauf.projektFuer(this.#dog);
+        return this.#projekt;
+    }
+
+    /** 0.3.10: warum `projekt()` null ist. */
+    projektLuecke(): Promise<{ fehler: ProjektFehler; grund?: string } | null> {
+        return this.#lauf.projektLueckeFuer(this.#dog);
     }
 
     /** Teil 5 (0.3.8): hoechstens eine Anfrage je Art und Dog. */
